@@ -56,10 +56,21 @@ class BikeHelmetAdapter:
         self._model_factory = model_factory
         self._model: Any | None = None
         self._load_attempted = False
+        self._device = "cpu"
 
     @property
     def model_path(self) -> Path:
-        return Path(self._settings.bike_helmet_model_path)
+        from app.services.model_runtime import resolve_local_path
+
+        return resolve_local_path(self._settings.bike_helmet_model_path)
+
+    def reset_tracker(self) -> None:
+        """Clear ByteTrack/BoT-SORT state between independent video streams."""
+        predictor = getattr(self._model, "predictor", None)
+        if predictor is not None and hasattr(predictor, "trackers"):
+            for tracker in getattr(predictor, "trackers", []) or []:
+                if hasattr(tracker, "reset"):
+                    tracker.reset()
 
     def load_model(self) -> bool:
         """Load upstream pretrained weights once, returning failure safely."""
@@ -69,6 +80,8 @@ class BikeHelmetAdapter:
             return False
         self._load_attempted = True
         try:
+            from app.services.model_runtime import move_model_safe, resolve_device
+
             if not self.model_path.is_file():
                 raise FileNotFoundError(f"Bike-Helmet-Detectionv2 weights are missing: {self.model_path}")
             factory = self._model_factory
@@ -77,13 +90,13 @@ class BikeHelmetAdapter:
 
                 factory = YOLO
             self._model = factory(str(self.model_path))
-            if hasattr(self._model, "to"):
-                self._model.to(self._settings.bike_helmet_device)
+            device_info = resolve_device(self._settings.bike_helmet_device)
+            self._device = move_model_safe(self._model, device_info.resolved)
             logger.info(
                 "Model loaded source=%s path=%s device=%s",
                 self.source_name,
                 self.model_path,
-                self._settings.bike_helmet_device,
+                self._device,
             )
             return True
         except Exception as exc:  # noqa: BLE001 - model providers are external
@@ -106,30 +119,57 @@ class BikeHelmetAdapter:
         if not self.load_model() or self._model is None:
             return []
         try:
-            # The approved repository exposes tracking through ``model.track``.
-            results = self._model.track(
-                frame,
-                conf=self._settings.traffic_confidence_threshold,
-                persist=True,
-                tracker=self._settings.bike_helmet_tracker,
-                verbose=False,
-            )
+            from app.services.model_runtime import run_yolo_predict
+
+            results = None
+            try:
+                results = self._model.track(
+                    frame,
+                    conf=self._settings.traffic_confidence_threshold,
+                    iou=self._settings.yolo_nms_iou,
+                    imgsz=self._settings.yolo_imgsz,
+                    device=self._device,
+                    persist=True,
+                    tracker=self._settings.bike_helmet_tracker,
+                    verbose=False,
+                )
+            except TypeError:
+                results = self._model.track(
+                    frame,
+                    conf=self._settings.traffic_confidence_threshold,
+                    persist=True,
+                    tracker=self._settings.bike_helmet_tracker,
+                    verbose=False,
+                )
+            except Exception as track_exc:  # noqa: BLE001 - lap/tracker may be absent or CUDA may OOM
+                logger.warning("YOLO tracking unavailable (%s); falling back to predict()", track_exc)
+                results, self._device = run_yolo_predict(
+                    self._model,
+                    frame,
+                    conf=self._settings.traffic_confidence_threshold,
+                    iou=self._settings.yolo_nms_iou,
+                    imgsz=self._settings.yolo_imgsz,
+                    device=self._device,
+                    use_half=self._settings.yolo_half,
+                )
             if not results:
                 return []
-            boxes = self._extract_boxes(results[0])
+            height, width = frame.shape[:2]
+            boxes = self._extract_boxes(results[0], frame_width=width, frame_height=height)
             motorcycles = [box for box in boxes if box.label in self._settings.motorcycle_labels]
             riders = [box for box in boxes if box.label in self._settings.rider_labels]
             no_helmets = [box for box in boxes if box.label in self._settings.no_helmet_labels]
+            min_overlap = float(getattr(self._settings, "helmet_rider_min_overlap", 0.0))
 
             candidates: list[HelmetViolationCandidate] = []
             for no_helmet in no_helmets:
-                rider = _best_overlap(no_helmet.bounding_box, riders)
+                rider = _best_overlap(no_helmet.bounding_box, riders, min_overlap=min_overlap)
                 if rider is None:
                     continue
                 # Some compatible custom weights may include a motorcycle
                 # class. Prefer it when present; the upstream model does not,
                 # so the Bike_Rider detection is the meaningful fallback.
-                motorcycle = _best_overlap(rider.bounding_box, motorcycles) or rider
+                motorcycle = _best_overlap(rider.bounding_box, motorcycles, min_overlap=min_overlap) or rider
                 candidates.append(
                     HelmetViolationCandidate(
                         bounding_box=no_helmet.bounding_box,
@@ -145,13 +185,27 @@ class BikeHelmetAdapter:
             logger.exception("Bike helmet inference failed: %s", exc)
             return []
 
-    def _extract_boxes(self, result: Any) -> list[_UpstreamBox]:
+    def _extract_boxes(
+        self,
+        result: Any,
+        *,
+        frame_width: int | None = None,
+        frame_height: int | None = None,
+    ) -> list[_UpstreamBox]:
         names = getattr(result, "names", {})
         output: list[_UpstreamBox] = []
         for box in getattr(result, "boxes", []) or []:
             coordinates = _coordinates(getattr(box, "xyxy", None))
             if coordinates is None:
                 continue
+            x1, y1, x2, y2 = coordinates
+            if frame_width and frame_height:
+                x1 = max(0.0, min(float(frame_width), x1))
+                x2 = max(0.0, min(float(frame_width), x2))
+                y1 = max(0.0, min(float(frame_height), y1))
+                y2 = max(0.0, min(float(frame_height), y2))
+                if x2 <= x1 or y2 <= y1:
+                    continue
             confidence = _scalar(getattr(box, "conf", None))
             if confidence < self._settings.traffic_confidence_threshold:
                 continue
@@ -160,7 +214,7 @@ class BikeHelmetAdapter:
             output.append(
                 _UpstreamBox(
                     label=label,
-                    bounding_box=BoundingBox(x1=coordinates[0], y1=coordinates[1], x2=coordinates[2], y2=coordinates[3]),
+                    bounding_box=BoundingBox(x1=x1, y1=y1, x2=x2, y2=y2),
                     confidence=confidence,
                     tracking_id=_tracking_id(getattr(box, "id", None)),
                 )
@@ -204,12 +258,22 @@ def _class_name(names: Any, class_id: int) -> Any:
 
 
 def _normalized_label(value: Any) -> str:
-    return str(value).strip().lower().replace("_", " ")
+    return " ".join(str(value).strip().lower().replace("_", " ").replace("-", " ").split())
 
 
-def _best_overlap(target: BoundingBox, choices: list[_UpstreamBox]) -> _UpstreamBox | None:
+def _best_overlap(
+    target: BoundingBox,
+    choices: list[_UpstreamBox],
+    *,
+    min_overlap: float = 0.0,
+) -> _UpstreamBox | None:
     """Return the intersecting box with the greatest overlap ratio."""
-    matches = [choice for choice in choices if _overlap_ratio(target, choice.bounding_box) > 0]
+    threshold = max(0.0, min_overlap)
+    matches = [
+        choice
+        for choice in choices
+        if _overlap_ratio(target, choice.bounding_box) > max(0.0, threshold - 1e-9)
+    ]
     return max(matches, key=lambda choice: _overlap_ratio(target, choice.bounding_box), default=None)
 
 

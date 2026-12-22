@@ -5,13 +5,15 @@ from pathlib import Path
 from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, File, HTTPException, UploadFile, status
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.models.report import Incident, Report, Submission
-from app.services.report_processing import process_report
+from app.services.model_runtime import build_runtime_status
+from app.services.report_processing import AnalysisOptions, process_report
 from app.services.government_reporting import GovernmentReporter, GovernmentReportingError, MockGovernmentReporter
 from app.services.video_reader import VideoOpenError, VideoReader
 from app.services.video_storage import UploadValidationError, VideoStorage
@@ -24,6 +26,15 @@ storage = VideoStorage(
     max_size_mb=settings.max_upload_size_mb,
     extensions=settings.supported_extensions,
 )
+
+
+class AnalyzeRequest(BaseModel):
+    """Optional per-run YOLO inference configuration."""
+
+    mode: str = Field(default="auto", pattern="^(auto|yolo|demo)$")
+    confidence: float | None = Field(default=None, ge=0.05, le=0.95)
+    iou: float | None = Field(default=None, ge=0.10, le=0.90)
+    device: str | None = Field(default=None, max_length=24)
 
 
 def _not_found(label: str) -> HTTPException:
@@ -69,8 +80,18 @@ def _incident_data(incident: Incident) -> dict:
         "license_plate": incident.license_plate or settings.unknown_label,
         "ocr_confidence": incident.ocr_confidence or 0.0,
         "evidence_url": f"/uploads/{incident.evidence_path}" if incident.evidence_path else None,
+        "bounding_box": incident.bounding_box,
         "reward_credits": incident.reward_credits,
         "details": incident.details or {},
+    }
+
+
+@router.get("/system/status", summary="Inspect local YOLO/OCR runtime readiness")
+def system_status() -> dict:
+    """Report resolved GPU/CPU device, weights availability, and ML dependencies."""
+    return {
+        "message": "System status retrieved successfully.",
+        "data": build_runtime_status(get_settings()).to_dict(),
     }
 
 
@@ -108,7 +129,12 @@ async def upload_video(
 
 
 @router.post("/analyze/{report_id}", status_code=status.HTTP_202_ACCEPTED, summary="Analyze an uploaded report")
-def analyze_report(report_id: str, background_tasks: BackgroundTasks, database: Session = Depends(get_db)) -> dict:
+def analyze_report(
+    report_id: str,
+    background_tasks: BackgroundTasks,
+    database: Session = Depends(get_db),
+    payload: AnalyzeRequest | None = Body(default=None),
+) -> dict:
     """Queue exactly one full-video analysis run for a previously uploaded report."""
     report = database.get(Report, report_id)
     if report is None:
@@ -117,12 +143,33 @@ def analyze_report(report_id: str, background_tasks: BackgroundTasks, database: 
         raise HTTPException(status_code=409, detail="This report is already being analyzed.")
     if report.status == "SUBMITTED":
         raise HTTPException(status_code=409, detail="Submitted reports cannot be analyzed again.")
+    options = (
+        AnalysisOptions(
+            mode=payload.mode,
+            confidence=payload.confidence,
+            iou=payload.iou,
+            device=payload.device,
+        )
+        if payload is not None
+        else AnalysisOptions()
+    )
     report.status = "PROCESSING"
     report.processing_error = None
-    report.summary_json = {"progress": {"percent_complete": 0, "current_stage": "Queued"}}
+    report.summary_json = {
+        "progress": {
+            "percent_complete": 0,
+            "current_stage": "Queued",
+            "detections_count": 0,
+            "live_incidents": 0,
+            "inference_mode": options.mode,
+        }
+    }
     database.commit()
-    background_tasks.add_task(process_report, report.id)
-    return {"message": "Analysis started.", "data": {"report_id": report.id, "status": report.status}}
+    background_tasks.add_task(process_report, report.id, options)
+    return {
+        "message": "Analysis started.",
+        "data": {"report_id": report.id, "status": report.status, "mode": options.mode},
+    }
 
 
 @router.get("/reports", summary="List reports")
@@ -144,7 +191,8 @@ def get_progress(report_id: str, database: Session = Depends(get_db)) -> dict:
     report = database.get(Report, report_id)
     if report is None:
         raise _not_found("Report")
-    progress = (report.summary_json or {}).get("progress", {})
+    summary = report.summary_json or {}
+    progress = summary.get("progress", {})
     return {"message": "Progress retrieved successfully.", "data": {
         "report_id": report.id,
         "status": report.status,
@@ -156,6 +204,11 @@ def get_progress(report_id: str, database: Session = Depends(get_db)) -> dict:
         "percent_complete": progress.get("percent_complete", 0),
         "estimated_time_remaining": 0 if report.status in {"READY_FOR_REVIEW", "FAILED", "SUBMITTED"} else max(0, round((100 - progress.get("percent_complete", 0)) * 0.4, 1)),
         "current_stage": progress.get("current_stage", "Ready to analyze"),
+        "detections_count": progress.get("detections_count", summary.get("raw_detections", 0)),
+        "live_incidents": progress.get("live_incidents", summary.get("helmet_violations", 0) + summary.get("potholes", 0)),
+        "device": progress.get("device", summary.get("device", "auto")),
+        "inference_mode": progress.get("inference_mode", summary.get("inference_mode", "auto")),
+        "model_warnings": progress.get("model_warnings", summary.get("model_warnings", [])),
         "error": report.processing_error,
     }}
 

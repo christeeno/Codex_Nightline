@@ -1,329 +1,388 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { ViewState } from '../types';
-import { 
-  Upload, 
-  Play, 
-  AlertTriangle, 
-  Construction, 
-  ShieldCheck, 
-  FileSpreadsheet, 
-  Gift, 
-  Maximize,
-  CheckCircle2,
-  Tv
+import React, { useState } from 'react';
+import { SystemStatus, ViewState } from '../types';
+import RoadScanner3D from './RoadScanner3D';
+import {
+  ArrowRight,
+  Upload,
+  Check,
+  Scan,
+  ShieldAlert,
+  Construction,
+  FileText,
 } from 'lucide-react';
 
 interface LandingViewProps {
   setView: (view: ViewState) => void;
+  systemStatus: SystemStatus | null;
 }
 
-export default function LandingView({ setView }: LandingViewProps) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const previewRef = useRef<HTMLDivElement>(null);
-  const [isPlayingDemo, setIsPlayingDemo] = useState(false);
+const DEMO_STAGES = [
+  {
+    id: 'RAW',
+    step: '01',
+    label: 'Raw Stream',
+    caption: 'Sequential OpenCV decode reads every frame without a duration cap. Timestamp scheduler selects traffic (5 FPS) and road (2 FPS) samples.',
+    showBoxes: false,
+    showOcr: false,
+    showDocket: false,
+  },
+  {
+    id: 'YOLO',
+    step: '02',
+    label: 'YOLO Detect',
+    caption: 'Bike-Helmet-Detectionv2 associates No_Helmet boxes with best-overlapping Bike_Rider detections. PeterHdd YOLO filters potholes inside the road ROI.',
+    showBoxes: true,
+    showOcr: false,
+    showDocket: false,
+  },
+  {
+    id: 'OCR',
+    step: '03',
+    label: 'OCR Gate',
+    caption: 'OpenCV plate detector closes rectangular contours inside the motorcycle crop. PaddleOCR runs strictly on eligible helmet violations.',
+    showBoxes: true,
+    showOcr: true,
+    showDocket: false,
+  },
+  {
+    id: 'DOCKET',
+    step: '04',
+    label: 'Review Docket',
+    caption: 'Reviewer approves or rejects each timestamped incident before JSON/Base64 delivery to a configured authority API (or mock receipt).',
+    showBoxes: true,
+    showOcr: true,
+    showDocket: true,
+  },
+] as const;
 
-  // WebGL subtle pulsing grid animation from mockup
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
+export default function LandingView({ setView, systemStatus }: LandingViewProps) {
+  const [demoStageIdx, setDemoStageIdx] = useState(1);
+  const stage = DEMO_STAGES[demoStageIdx];
 
-    const gl = canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
-    if (!gl) return;
-
-    let animationFrameId: number;
-
-    const resize = () => {
-      const w = canvas.clientWidth || 1280;
-      const h = canvas.clientHeight || 720;
-      if (canvas.width !== w || canvas.height !== h) {
-        canvas.width = w;
-        canvas.height = h;
-      }
-    };
-
-    resize();
-    window.addEventListener('resize', resize);
-
-    const vs = `
-      attribute vec2 a_position;
-      varying vec2 v_texCoord;
-      void main() {
-        v_texCoord = a_position * 0.5 + 0.5;
-        gl_Position = vec4(a_position, 0.0, 1.0);
-      }
-    `;
-
-    const fs = `
-      precision highp float;
-      uniform float u_time;
-      uniform vec2 u_resolution;
-
-      void main() {
-        vec2 uv = gl_FragCoord.xy / u_resolution.xy;
-        uv.x *= u_resolution.x / u_resolution.y;
-        
-        // Pulse grid lines
-        vec2 grid = fract(uv * 12.0 - u_time * 0.04);
-        float line = smoothstep(0.0, 0.015, grid.x) * smoothstep(1.0, 0.985, grid.x) +
-                     smoothstep(0.0, 0.015, grid.y) * smoothstep(1.0, 0.985, grid.y);
-        
-        vec3 backgroundColor = vec3(0.043, 0.067, 0.125); // #0B1120
-        
-        float glow = 1.0 - length(uv - vec2(0.5 * u_resolution.x/u_resolution.y, 0.5));
-        vec3 accentColor = vec3(0.18, 0.42, 0.9); // Deep blue aura
-        
-        vec3 finalColor = mix(backgroundColor, accentColor, glow * 0.12);
-        finalColor += accentColor * (1.0 - line) * 0.04;
-        
-        gl_FragColor = vec4(finalColor, 1.0);
-      }
-    `;
-
-    const cs = (type: number, src: string) => {
-      const s = gl.createShader(type);
-      if (!s) return null;
-      gl.shaderSource(s, src);
-      gl.compileShader(s);
-      return s;
-    };
-
-    const program = gl.createProgram();
-    const vertexShader = cs(gl.VERTEX_SHADER, vs);
-    const fragmentShader = cs(gl.FRAGMENT_SHADER, fs);
-
-    if (vertexShader && fragmentShader && program) {
-      gl.attachShader(program, vertexShader);
-      gl.attachShader(program, fragmentShader);
-      gl.linkProgram(program);
-      gl.useProgram(program);
-    } else {
-      return;
-    }
-
-    const buf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-
-    const pos = gl.getAttribLocation(program, 'a_position');
-    gl.enableVertexAttribArray(pos);
-    gl.vertexAttribPointer(pos, 2, gl.FLOAT, false, 0, 0);
-
-    const uTime = gl.getUniformLocation(program, 'u_time');
-    const uRes = gl.getUniformLocation(program, 'u_resolution');
-
-    const render = (t: number) => {
-      resize();
-      gl.viewport(0, 0, canvas.width, canvas.height);
-      if (uTime) gl.uniform1f(uTime, t * 0.001);
-      if (uRes) gl.uniform2f(uRes, canvas.width, canvas.height);
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      animationFrameId = requestAnimationFrame(render);
-    };
-
-    render(0);
-
-    return () => {
-      window.removeEventListener('resize', resize);
-      cancelAnimationFrame(animationFrameId);
-    };
-  }, []);
-
-  const scrollToPreview = () => {
-    previewRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    setIsPlayingDemo(true);
-  };
+  const tickerText = [
+    'DUAL-PASS YOLO PIPELINE',
+    'TRAFFIC SAMPLING: 5 FPS',
+    'ROAD SAMPLING: 2 FPS',
+    'OCR GATED TO HELMET VIOLATIONS',
+    systemStatus?.device.cuda_available
+      ? `GPU READY: ${systemStatus.device.gpu_name || 'CUDA'}`
+      : 'CPU SAFE FALLBACK ACTIVE',
+    'HUMAN REVIEW BEFORE DISPATCH',
+  ].join('   ■   ');
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
-      {/* Hero Section */}
-      <section className="relative pt-32 pb-24 lg:pt-48 lg:pb-32 px-6 lg:px-16 overflow-hidden min-h-[85vh] flex items-center justify-center">
-        {/* Shader Background Canvas */}
-        <div className="absolute inset-0 w-full h-full z-0 opacity-40">
-          <canvas ref={canvasRef} className="w-full h-full block" />
+    <div className="min-h-screen bg-[#F0EEE9] text-[#0A0A0A] pt-16">
+      {/* Exposed telemetry marquee */}
+      <div className="brutal-marquee bg-[#0A0A0A] text-[#F0EEE9] border-b-2 border-[#0A0A0A] overflow-hidden py-2">
+        <div className="brutal-marquee-track font-mono text-[10px] font-bold uppercase tracking-[0.2em]">
+          <span className="pr-10">{tickerText}   ■   </span>
+          <span className="pr-10" aria-hidden="true">
+            {tickerText}   ■   
+          </span>
         </div>
-        {/* Gradient Overlay for readability */}
-        <div className="absolute inset-0 bg-gradient-to-b from-slate-950/80 via-slate-950/50 to-slate-950 z-0 pointer-events-none"></div>
+      </div>
 
-        <div className="relative z-10 max-w-4xl mx-auto text-center flex flex-col items-center">
-          <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-slate-800/30 border border-slate-700/30 mb-8 glass-panel backdrop-blur-md">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-            <span className="font-display font-medium text-xs tracking-wider text-emerald-300 uppercase">
-              V3.2 Intelligence Active
-            </span>
-          </div>
-          
-          <h1 className="font-display text-4xl md:text-6xl lg:text-7xl font-bold tracking-tight text-white mb-8 leading-tight">
-            Turn Every Dashcam<br />
-            <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-300 to-blue-500">
-              Into Road Intelligence
-            </span>
-          </h1>
+      {/* Asymmetric Brutalist Hero + Interactive 3D Road Scanner */}
+      <section className="brutal-grid border-b-2 border-[#0A0A0A]">
+        <div className="grid grid-cols-1 lg:grid-cols-12">
+          {/* Left editorial column */}
+          <div className="lg:col-span-6 p-6 md:p-10 lg:p-14 flex flex-col justify-between border-b-2 lg:border-b-0 lg:border-r-2 border-[#0A0A0A] bg-[#F0EEE9]">
+            <div className="space-y-6 brutal-reveal">
+              <div className="inline-flex items-center gap-2 border-2 border-[#0A0A0A] bg-[#FAF9F6] px-3 py-1 font-mono text-[10px] font-bold uppercase tracking-widest">
+                <span className="w-2 h-2 bg-[#FF3D00] brutal-blink inline-block" />
+                Civic Road-Safety Evidence Engine
+              </div>
 
-          <p className="font-sans text-base md:text-lg text-slate-400 max-w-2xl mb-12 leading-relaxed">
-            Upload ordinary dashcam footage and let AI automatically detect traffic violations and potholes before submitting a verified report.
-          </p>
+              <h1 className="font-display font-bold uppercase leading-[0.9] tracking-[-0.04em] text-[clamp(2.8rem,6.4vw,5.8rem)]">
+                Dashcam
+                <br />
+                Into <span className="text-[#FF3D00]">Hard</span>
+                <br />
+                Evidence.
+              </h1>
 
-          <div className="flex flex-col sm:flex-row gap-4 w-full sm:w-auto">
-            <button 
-              onClick={() => setView('UPLOAD')}
-              className="bg-blue-500 hover:bg-blue-400 text-white font-medium px-8 py-4 rounded-xl flex items-center justify-center gap-2 transition-all duration-300 transform hover:scale-[1.02] hover:shadow-[0_0_20px_rgba(59,130,246,0.3)] cursor-pointer"
-            >
-              <Upload size={18} />
-              Upload Dashcam Footage
-            </button>
-            <button 
-              onClick={scrollToPreview}
-              className="bg-transparent border border-slate-700 hover:bg-blue-500/10 hover:border-blue-400 text-blue-300 font-medium px-8 py-4 rounded-xl flex items-center justify-center gap-2 transition-all duration-300 cursor-pointer"
-            >
-              <Play size={18} fill="currentColor" />
-              Watch Demo
-            </button>
-          </div>
-        </div>
-      </section>
+              <p className="text-base md:text-lg text-[#2E2E2B] max-w-xl leading-snug font-medium">
+                PARA AI inspects full-length dashcam footage for motorcycle helmet violations and road potholes, gates PaddleOCR to confirmed violations, and prepares human-verified authority reports.
+              </p>
+            </div>
 
-      {/* Features Section (Bento Grid) */}
-      <section className="py-24 px-6 lg:px-16 bg-slate-950 relative z-10 border-t border-slate-900/30">
-        <div className="max-w-7xl mx-auto">
-          <div className="mb-16 text-center">
-            <h2 className="font-display text-3xl md:text-4xl font-bold text-white mb-4">
-              Autonomous Detection Engine
-            </h2>
-            <p className="font-sans text-slate-400 max-w-2xl mx-auto text-sm md:text-base leading-relaxed">
-              Our proprietary AI pipeline processes standard video feeds into actionable civic intelligence with military-grade precision.
-            </p>
+            <div className="pt-10 flex flex-col sm:flex-row gap-4">
+              <button
+                onClick={() => setView('UPLOAD')}
+                className="brutal-btn flex items-center justify-center gap-2.5 bg-[#FF3D00] text-white border-2 border-[#0A0A0A] px-7 py-4 font-mono text-xs font-bold uppercase tracking-widest cursor-pointer"
+              >
+                <Upload size={16} strokeWidth={2.5} />
+                Ingest Footage
+              </button>
+              <button
+                onClick={() => setView('CITIZEN_DASHBOARD')}
+                className="brutal-btn flex items-center justify-center gap-2.5 bg-[#FAF9F6] text-[#0A0A0A] border-2 border-[#0A0A0A] px-7 py-4 font-mono text-xs font-bold uppercase tracking-widest cursor-pointer"
+              >
+                Open Ledger
+                <ArrowRight size={16} strokeWidth={2.5} />
+              </button>
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            {/* Feature 1: Traffic Violations */}
-            <div className="md:col-span-2 glass-panel rounded-2xl p-8 relative overflow-hidden group border border-slate-800/40">
-              <div className="absolute -right-20 -top-20 w-64 h-64 bg-red-950/10 rounded-full blur-3xl group-hover:bg-red-950/20 transition-colors duration-500"></div>
-              
-              <div className="w-12 h-12 rounded-xl bg-red-950/20 border border-red-900/30 flex items-center justify-center mb-6 relative z-10">
-                <AlertTriangle className="text-red-400" size={24} />
-              </div>
-              
-              <h3 className="font-display text-xl font-bold text-white mb-3 relative z-10">
-                Traffic Violation Detection
-              </h3>
-              <p className="font-sans text-slate-400 text-sm mb-6 relative z-10 max-w-md leading-relaxed">
-                Instantly identify reckless driving, red-light running, and illegal maneuvers from raw video frames.
-              </p>
-              
-              <div className="h-48 w-full bg-slate-950 rounded-xl border border-slate-800/50 overflow-hidden relative">
-                <div className="absolute inset-0 bg-gradient-to-br from-red-950 via-slate-950 to-slate-900 group-hover:scale-105 transition-transform duration-700" />
-              </div>
+          {/* Right interactive Three.js 3D viewport */}
+          <div className="lg:col-span-6 flex flex-col bg-[#0A0A0A] relative">
+            <div className="flex items-center justify-between px-4 py-2.5 border-b border-[#F0EEE9]/20 font-mono text-[10px] uppercase tracking-widest text-[#F0EEE9]">
+              <span className="flex items-center gap-2">
+                <span className="w-2 h-2 bg-[#FF3D00] inline-block" />
+                3D Spatial Corridor // Move Pointer To Inspect
+              </span>
+              <span className="text-[#F0EEE9]/60">Three.js WebGL</span>
             </div>
-
-            {/* Feature 2: Potholes */}
-            <div className="glass-panel rounded-2xl p-8 relative overflow-hidden group border border-slate-800/40">
-              <div className="absolute -right-10 -bottom-10 w-48 h-48 bg-amber-950/10 rounded-full blur-2xl group-hover:bg-amber-950/20 transition-colors duration-500"></div>
-              
-              <div className="w-12 h-12 rounded-xl bg-amber-950/20 border border-amber-900/30 flex items-center justify-center mb-6 relative z-10">
-                <Construction className="text-amber-400" size={24} />
+            <RoadScanner3D className="w-full h-[340px] sm:h-[420px] lg:flex-1 lg:min-h-[480px]" />
+            <div className="grid grid-cols-3 border-t border-[#F0EEE9]/20 font-mono text-[10px] uppercase text-[#F0EEE9] tnum">
+              <div className="px-4 py-2.5 border-r border-[#F0EEE9]/20">
+                <span className="text-[#F0EEE9]/50 block">Target A</span>
+                <span className="text-[#FF3D00] font-bold">NO_HELMET</span>
               </div>
-              
-              <h3 className="font-display text-xl font-bold text-white mb-3 relative z-10">
-                Pothole Detection
-              </h3>
-              <p className="font-sans text-slate-400 text-sm mb-6 relative z-10 leading-relaxed">
-                Map infrastructure decay automatically with intelligent road surfaces logs.
-              </p>
-              
-              <div className="h-36 w-full bg-slate-950 rounded-xl border border-slate-800/50 overflow-hidden relative">
-                <div className="absolute inset-0 bg-gradient-to-br from-amber-950 via-slate-950 to-slate-900 group-hover:scale-105 transition-transform duration-700" />
+              <div className="px-4 py-2.5 border-r border-[#F0EEE9]/20">
+                <span className="text-[#F0EEE9]/50 block">Target B</span>
+                <span className="text-[#FF3D00] font-bold">POTHOLE ROI</span>
               </div>
-            </div>
-
-            {/* Feature 3: Human Verification */}
-            <div className="glass-panel rounded-2xl p-8 relative overflow-hidden group border border-slate-800/40 hover:bg-slate-800/20 transition-all duration-300">
-              <div className="w-12 h-12 rounded-xl bg-emerald-950/20 border border-emerald-900/30 flex items-center justify-center mb-6 relative z-10">
-                <ShieldCheck className="text-emerald-400" size={24} />
+              <div className="px-4 py-2.5">
+                <span className="text-[#F0EEE9]/50 block">Runtime</span>
+                <span className="font-bold">
+                  {systemStatus?.device.cuda_available ? 'CUDA:0' : 'CPU SAFE'}
+                </span>
               </div>
-              <h3 className="font-display text-lg font-bold text-white mb-3 relative z-10">
-                Human Verification
-              </h3>
-              <p className="font-sans text-slate-400 text-sm leading-relaxed">
-                Expert analysts review flagged incidents to ensure 99.9% reporting accuracy and double check edge cases.
-              </p>
-            </div>
-
-            {/* Feature 4: Government Report */}
-            <div className="glass-panel rounded-2xl p-8 relative overflow-hidden group border border-slate-800/40 hover:bg-slate-800/20 transition-all duration-300">
-              <div className="w-12 h-12 rounded-xl bg-blue-950/20 border border-blue-900/30 flex items-center justify-center mb-6 relative z-10">
-                <FileSpreadsheet className="text-blue-400" size={24} />
-              </div>
-              <h3 className="font-display text-lg font-bold text-white mb-3 relative z-10">
-                Government Report
-              </h3>
-              <p className="font-sans text-slate-400 text-sm leading-relaxed">
-                Auto-generate compliance-ready dockets and citations for local police and transport authorities.
-              </p>
-            </div>
-
-            {/* Feature 5: Reward System */}
-            <div className="glass-panel rounded-2xl p-8 relative overflow-hidden group border border-slate-800/40 hover:bg-slate-800/20 transition-all duration-300">
-              <div className="absolute top-0 right-0 w-32 h-32 bg-blue-500/10 rounded-full blur-2xl group-hover:bg-blue-500/20 transition-colors duration-500"></div>
-              
-              <div className="w-12 h-12 rounded-xl bg-blue-950/20 border border-blue-900/30 flex items-center justify-center mb-6 relative z-10">
-                <Gift className="text-blue-300" size={24} />
-              </div>
-              <h3 className="font-display text-lg font-bold text-white mb-3 relative z-10">
-                Reward System
-              </h3>
-              <p className="font-sans text-slate-400 text-sm leading-relaxed">
-                Earn civic bounties, priority ratings, and verified citizen credits for validated road intelligence.
-              </p>
             </div>
           </div>
         </div>
       </section>
 
-      {/* Demo Section */}
-      <section ref={previewRef} className="py-24 px-6 lg:px-16 bg-slate-950 relative z-10 border-t border-slate-900/20">
-        <div className="max-w-5xl mx-auto">
-          <div className="flex flex-col md:flex-row items-end justify-between mb-12 gap-6">
-            <div>
-              <h2 className="font-display text-3xl font-bold text-white mb-2">
-                Platform Preview
-              </h2>
-              <p className="font-sans text-slate-400 text-sm">
-                See the intelligence engine in action analyzing raw traffic cameras.
-              </p>
-            </div>
-            <button 
-              onClick={() => setIsPlayingDemo(!isPlayingDemo)}
-              className="bg-transparent border border-slate-800 text-slate-300 hover:border-slate-600 font-medium px-6 py-3 rounded-xl flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap text-sm"
-            >
-              <Maximize size={16} />
-              Full Screen
-            </button>
-          </div>
-
-          <div 
-            onClick={() => setIsPlayingDemo(!isPlayingDemo)}
-            className="w-full aspect-video rounded-2xl bg-slate-900 border border-slate-800/40 shadow-2xl relative overflow-hidden flex items-center justify-center group cursor-pointer"
+      {/* Exposed specification strip */}
+      <section className="grid grid-cols-2 lg:grid-cols-4 border-b-2 border-[#0A0A0A] bg-[#FAF9F6] font-mono tnum">
+        {[
+          { k: '01 / Traffic Rate', v: '5 FPS', sub: 'Bike-Helmet-Detectionv2' },
+          { k: '02 / Road Rate', v: '2 FPS', sub: 'PeterHdd Pothole Only' },
+          { k: '03 / Plate OCR', v: 'GATED', sub: 'Helmet Violations Only' },
+          { k: '04 / Video Limit', v: `${systemStatus?.max_upload_size_mb ?? 500} MB`, sub: 'MP4 / MOV / AVI' },
+        ].map((spec, idx) => (
+          <div
+            key={spec.k}
+            className={`p-5 md:p-7 ${idx < 3 ? 'border-r border-[#0A0A0A]' : ''} ${idx < 2 ? 'border-b lg:border-b-0 border-[#0A0A0A]' : ''}`}
           >
-            {isPlayingDemo ? (
-              <iframe 
-                className="absolute inset-0 w-full h-full border-none z-10"
-                src="https://www.youtube.com/embed/dQw4w9WgXcQ?autoplay=1&mute=1" 
-                title="Platform Demo"
-                allow="autoplay; encrypted-media"
-                allowFullScreen
-              ></iframe>
-            ) : (
-              <>
-                <div className="absolute inset-0 bg-gradient-to-br from-blue-950 via-slate-950 to-slate-900 opacity-60 group-hover:scale-102 transition-transform duration-500" />
-                <div className="absolute inset-0 bg-slate-950/40 group-hover:bg-slate-950/20 transition-colors duration-300"></div>
-                <div className="w-20 h-20 rounded-full bg-blue-500/80 backdrop-blur-md flex items-center justify-center relative z-10 group-hover:scale-110 transition-transform duration-300 shadow-[0_0_30px_rgba(59,130,246,0.4)]">
-                  <Play size={32} className="text-white ml-1" fill="currentColor" />
+            <div className="text-[10px] uppercase tracking-widest text-[#52524E]">{spec.k}</div>
+            <div className="font-display text-3xl md:text-4xl font-bold tracking-tight mt-2">{spec.v}</div>
+            <div className="text-[11px] text-[#52524E] mt-1">{spec.sub}</div>
+          </div>
+        ))}
+      </section>
+
+      {/* Pipeline architecture blocks */}
+      <section className="border-b-2 border-[#0A0A0A]">
+        <div className="px-6 md:px-10 py-8 border-b-2 border-[#0A0A0A] flex flex-col md:flex-row md:items-end justify-between gap-4 bg-[#F0EEE9]">
+          <div>
+            <span className="font-mono text-[10px] font-bold uppercase tracking-widest text-[#FF3D00]">
+              Architecture // Exposed
+            </span>
+            <h2 className="font-display text-3xl md:text-5xl font-bold uppercase tracking-tight mt-1">
+              No Black-Box Claims
+            </h2>
+          </div>
+          <p className="font-mono text-xs text-[#52524E] max-w-md">
+            Every step executes deterministically on your video stream. Unreadable plates return UNKNOWN. Missing weights report explicit warnings or fail in strict YOLO mode.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4">
+          {[
+            {
+              idx: '01',
+              title: 'Helmet Violation',
+              icon: <ShieldAlert size={22} strokeWidth={2.2} />,
+              body: 'Requires No_Helmet associated with the best-overlapping Bike_Rider box. Pedestrians and cars cannot trigger helmet alerts.',
+            },
+            {
+              idx: '02',
+              title: 'Pothole Surface',
+              icon: <Construction size={22} strokeWidth={2.2} />,
+              body: 'Filters exclusively to the pothole class inside the lower road ROI. Cracks are intentionally excluded per product spec.',
+            },
+            {
+              idx: '03',
+              title: 'Spatial Review',
+              icon: <Scan size={22} strokeWidth={2.2} />,
+              body: 'Every incident saves normalized bounding-box coordinates and seeks the original dashcam stream for human verification.',
+            },
+            {
+              idx: '04',
+              title: 'Authority Dispatch',
+              icon: <FileText size={22} strokeWidth={2.2} />,
+              body: 'Approved incidents only are packaged with Base64 JPEG evidence. Without a configured endpoint, generates a labeled mock docket.',
+            },
+          ].map((card, i) => (
+            <div
+              key={card.idx}
+              className={`p-7 bg-[#FAF9F6] flex flex-col justify-between min-h-[240px] ${
+                i < 3 ? 'border-b-2 lg:border-b-0 lg:border-r-2 border-[#0A0A0A]' : ''
+              }`}
+            >
+              <div className="flex items-start justify-between">
+                <span className="font-mono text-xs font-bold bg-[#0A0A0A] text-[#F0EEE9] px-2 py-0.5">
+                  {card.idx}
+                </span>
+                <span className="text-[#FF3D00]">{card.icon}</span>
+              </div>
+              <div className="mt-8">
+                <h3 className="font-display text-xl font-bold uppercase tracking-tight mb-2">
+                  {card.title}
+                </h3>
+                <p className="text-sm text-[#40403C] leading-relaxed">{card.body}</p>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Interactive Frame-Inspection Pipeline Walkthrough (replaces broken Rickroll iframe) */}
+      <section className="p-6 md:p-10 lg:p-14 bg-[#0A0A0A] text-[#F0EEE9] border-b-2 border-[#0A0A0A]">
+        <div className="max-w-6xl mx-auto">
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-8">
+            <div>
+              <span className="font-mono text-[10px] font-bold uppercase tracking-widest text-[#FF3D00]">
+                Interactive Schematic
+              </span>
+              <h2 className="font-display text-3xl md:text-4xl font-bold uppercase tracking-tight mt-1">
+                Inspect Each Inference Gate
+              </h2>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {DEMO_STAGES.map((item, idx) => (
+                <button
+                  key={item.id}
+                  onClick={() => setDemoStageIdx(idx)}
+                  className={`px-3.5 py-2 border-2 font-mono text-[11px] font-bold uppercase tracking-wider cursor-pointer transition-colors ${
+                    demoStageIdx === idx
+                      ? 'bg-[#FF3D00] border-[#FF3D00] text-white'
+                      : 'bg-transparent border-[#F0EEE9]/30 text-[#F0EEE9] hover:border-[#F0EEE9]'
+                  }`}
+                >
+                  {item.step} {item.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 border-2 border-[#F0EEE9]/30">
+            <div className="lg:col-span-8 bg-[#121212] p-4 border-b-2 lg:border-b-0 lg:border-r-2 border-[#F0EEE9]/30">
+              <svg viewBox="0 0 800 420" className="w-full h-auto block border border-[#F0EEE9]/20" role="img" aria-label={`Pipeline stage ${stage.label}`}>
+                {/* Road perspective schematic */}
+                <rect width="800" height="420" fill="#111111" />
+                <polygon points="0,420 260,165 540,165 800,420" fill="#1B1B1B" />
+                <line x1="260" y1="165" x2="540" y2="165" stroke="#F0EEE9" strokeOpacity="0.35" strokeDasharray="8 6" />
+                <line x1="400" y1="165" x2="400" y2="420" stroke="#F0EEE9" strokeOpacity="0.5" strokeDasharray="18 14" strokeWidth="3" />
+                {/* Horizon ROI line */}
+                {stage.showBoxes && (
+                  <>
+                    <line x1="0" y1="147" x2="800" y2="147" stroke="#FF3D00" strokeOpacity="0.7" strokeDasharray="6 4" strokeWidth="1.5" />
+                    <text x="16" y="139" fill="#FF3D00" fontFamily="monospace" fontSize="11" fontWeight="700">
+                      ROAD_ROI_TOP_RATIO = 0.35
+                    </text>
+                  </>
+                )}
+                {/* Stylized bike rider silhouette */}
+                <g fill="#2A2A2A" stroke="#F0EEE9" strokeOpacity="0.6" strokeWidth="1.5">
+                  <rect x="255" y="205" width="76" height="105" />
+                  <circle cx="293" cy="176" r="20" />
+                  <circle cx="272" cy="316" r="18" />
+                  <circle cx="315" cy="316" r="18" />
+                </g>
+                {/* Stylized pothole */}
+                <ellipse cx="545" cy="325" rx="68" ry="22" fill="#070707" stroke="#F0EEE9" strokeOpacity="0.4" strokeDasharray="4 3" />
+
+                {/* YOLO overlays */}
+                {stage.showBoxes && (
+                  <>
+                    <rect x="238" y="148" width="110" height="190" fill="#FF3D00" fillOpacity="0.08" stroke="#FF3D00" strokeWidth="2.5" />
+                    <rect x="238" y="128" width="174" height="20" fill="#FF3D00" />
+                    <text x="244" y="142" fill="#FFFFFF" fontFamily="monospace" fontSize="11" fontWeight="700">
+                      BIKE_RIDER + NO_HELMET 0.89
+                    </text>
+                    <rect x="468" y="294" width="154" height="60" fill="#FF3D00" fillOpacity="0.08" stroke="#FF3D00" strokeWidth="2.5" />
+                    <rect x="468" y="274" width="124" height="20" fill="#FF3D00" />
+                    <text x="474" y="288" fill="#FFFFFF" fontFamily="monospace" fontSize="11" fontWeight="700">
+                      POTHOLE 0.78
+                    </text>
+                  </>
+                )}
+
+                {/* OCR gate box */}
+                {stage.showOcr && (
+                  <>
+                    <rect x="268" y="278" width="52" height="20" fill="#0A7A3E" fillOpacity="0.25" stroke="#4ade80" strokeWidth="2" />
+                    <line x1="320" y1="288" x2="395" y2="255" stroke="#4ade80" strokeWidth="1.5" />
+                    <rect x="395" y="232" width="146" height="40" fill="#0A0A0A" stroke="#4ade80" strokeWidth="2" />
+                    <text x="405" y="249" fill="#4ade80" fontFamily="monospace" fontSize="10" fontWeight="700">
+                      PADDLE_OCR (GATED)
+                    </text>
+                    <text x="405" y="264" fill="#FFFFFF" fontFamily="monospace" fontSize="12" fontWeight="700">
+                      PLATE // MH12AB1234
+                    </text>
+                  </>
+                )}
+
+                {/* Docket seal */}
+                {stage.showDocket && (
+                  <g>
+                    <rect x="556" y="24" width="220" height="72" fill="#0A7A3E" stroke="#F0EEE9" strokeWidth="2" />
+                    <text x="572" y="50" fill="#FFFFFF" fontFamily="monospace" fontSize="11" fontWeight="700">
+                      HUMAN REVIEW: APPROVED
+                    </text>
+                    <text x="572" y="70" fill="#E6FFE9" fontFamily="monospace" fontSize="10">
+                      POST /reports/:id/submit
+                    </text>
+                    <text x="572" y="84" fill="#E6FFE9" fontFamily="monospace" fontSize="10">
+                      BASE64 EVIDENCE ATTACHED
+                    </text>
+                  </g>
+                )}
+
+                {/* Frame stamp */}
+                <text x="16" y="28" fill="#F0EEE9" fillOpacity="0.7" fontFamily="monospace" fontSize="11">
+                  STAGE {stage.step}/04 — {stage.label.toUpperCase()}
+                </text>
+              </svg>
+            </div>
+
+            <div className="lg:col-span-4 p-6 flex flex-col justify-between bg-[#0A0A0A]">
+              <div className="space-y-4">
+                <div className="font-mono text-xs text-[#FF3D00] font-bold uppercase tracking-widest">
+                  Step {stage.step} // {stage.label}
                 </div>
-              </>
-            )}
+                <p className="text-sm text-[#F0EEE9]/85 leading-relaxed">{stage.caption}</p>
+                <div className="pt-4 border-t border-[#F0EEE9]/20 space-y-2 font-mono text-[11px] uppercase">
+                  <div className="flex items-center gap-2 text-[#F0EEE9]/80">
+                    <Check size={14} className="text-[#FF3D00]" />
+                    <span>Zero fake detection injection</span>
+                  </div>
+                  <div className="flex items-center gap-2 text-[#F0EEE9]/80">
+                    <Check size={14} className="text-[#FF3D00]" />
+                    <span>Cached model &amp; OCR singletons</span>
+                  </div>
+                  <div className="flex items-center gap-2 text-[#F0EEE9]/80">
+                    <Check size={14} className="text-[#FF3D00]" />
+                    <span>Auto CUDA-to-CPU fallback</span>
+                  </div>
+                </div>
+              </div>
+
+              <button
+                onClick={() => setView('UPLOAD')}
+                className="mt-8 brutal-btn-light w-full bg-[#F0EEE9] text-[#0A0A0A] border-2 border-[#0A0A0A] py-3 font-mono text-xs font-bold uppercase tracking-widest cursor-pointer"
+              >
+                Run On Real Footage →
+              </button>
+            </div>
           </div>
         </div>
       </section>
+
+      <footer className="hazard-stripe h-3 w-full" aria-hidden="true" />
     </div>
   );
 }

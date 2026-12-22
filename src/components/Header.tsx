@@ -1,80 +1,82 @@
 import React from 'react';
-import { ViewState } from '../types';
-import { Bell, Settings, Upload } from 'lucide-react';
+import { SystemStatus, ViewState } from '../types';
+import { Upload, ArrowUpRight } from 'lucide-react';
 
 interface HeaderProps {
   currentView: ViewState;
   setView: (view: ViewState) => void;
+  systemStatus: SystemStatus | null;
+  statusOffline?: boolean;
 }
 
-export default function Header({ currentView, setView }: HeaderProps) {
+export default function Header({ currentView, setView, systemStatus, statusOffline = false }: HeaderProps) {
+  const deviceLabel = systemStatus
+    ? systemStatus.device.cuda_available
+      ? `CUDA // ${systemStatus.device.vram_total_mb ? `${Math.round(systemStatus.device.vram_total_mb / 1024)}GB` : 'GPU'}`
+      : 'CPU FALLBACK'
+    : statusOffline
+    ? 'API OFFLINE'
+    : 'PROBING...';
+
   return (
-    <nav className="fixed top-0 w-full z-50 flex justify-between items-center px-6 md:px-16 h-20 bg-slate-950/80 backdrop-blur-xl border-b border-slate-800/50 shadow-sm transition-all duration-300">
-      <div className="flex items-center gap-12">
-        <button 
-          onClick={() => setView('LANDING')} 
-          className="font-display text-3xl font-bold tracking-tighter text-blue-300 cursor-pointer hover:opacity-90 transition-opacity"
-        >
-          PARA AI
-        </button>
-        <div className="hidden md:flex items-center gap-6 h-full text-sm">
-          <button 
-            onClick={() => setView('CITIZEN_DASHBOARD')}
-            className={`font-medium transition-colors hover:text-blue-400 cursor-pointer ${
-              currentView === 'CITIZEN_DASHBOARD' ? 'text-blue-300 border-b-2 border-blue-400 pb-1' : 'text-slate-400'
-            }`}
-          >
-            Dashboard
-          </button>
-          <button 
-            onClick={() => setView('CONSOLE')}
-            className={`font-medium transition-colors hover:text-blue-400 cursor-pointer ${
-              currentView === 'CONSOLE' ? 'text-blue-300 border-b-2 border-blue-400 pb-1' : 'text-slate-400'
-            }`}
-          >
-            Incidents
-          </button>
-          <button 
-            onClick={() => setView('CITIZEN_DASHBOARD')}
-            className="text-slate-400 font-medium transition-colors hover:text-blue-400 cursor-pointer"
-          >
-            Analytics
-          </button>
-          <button 
+    <header className="fixed top-0 left-0 right-0 z-50 bg-[#F0EEE9] border-b-2 border-[#0A0A0A]">
+      <div className="h-16 px-4 md:px-8 flex items-center justify-between gap-4">
+        <div className="flex items-center gap-6 md:gap-10 min-w-0">
+          <button
             onClick={() => setView('LANDING')}
-            className="text-slate-400 font-medium transition-colors hover:text-blue-400 cursor-pointer"
+            className="flex items-center gap-2.5 text-left cursor-pointer group shrink-0"
           >
-            Fleet
+            <span className="w-4 h-4 bg-[#FF3D00] border-2 border-[#0A0A0A] inline-block transition-transform group-hover:rotate-45" />
+            <span className="font-display text-xl md:text-2xl font-bold tracking-tight text-[#0A0A0A] uppercase">
+              PARA<span className="text-[#FF3D00]">/</span>AI
+            </span>
           </button>
+
+          <nav className="hidden md:flex items-center gap-1 font-mono text-[11px] uppercase tracking-wider" aria-label="Primary">
+            {[
+              { id: 'LANDING' as ViewState, label: '01 Index' },
+              { id: 'UPLOAD' as ViewState, label: '02 Ingest' },
+              { id: 'CONSOLE' as ViewState, label: '03 Verify' },
+              { id: 'CITIZEN_DASHBOARD' as ViewState, label: '04 Ledger' },
+            ].map(item => (
+              <button
+                key={item.id}
+                onClick={() => setView(item.id)}
+                className={`px-3 py-2 border border-transparent cursor-pointer transition-colors ${
+                  currentView === item.id
+                    ? 'bg-[#0A0A0A] text-[#F0EEE9] border-[#0A0A0A]'
+                    : 'text-[#0A0A0A] hover:border-[#0A0A0A] hover:bg-[#FAF9F6]'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </nav>
         </div>
-      </div>
-      
-      <div className="flex items-center gap-6">
-        <button 
-          onClick={() => setView('UPLOAD')}
-          className="hidden md:flex items-center gap-2 bg-blue-500/10 hover:bg-blue-500/20 text-blue-300 font-medium px-4 py-2 rounded-lg border border-blue-500/30 transition-all duration-300 hover:shadow-[0_0_15px_rgba(59,130,246,0.15)] cursor-pointer"
-        >
-          <Upload size={16} />
-          Upload Footage
-        </button>
-        
-        <div className="flex items-center gap-4">
-          <button className="p-2 text-slate-400 hover:text-blue-300 hover:bg-slate-800/50 rounded-full transition-colors cursor-pointer relative">
-            <Bell size={20} />
-            <span className="absolute top-1.5 right-1.5 w-2.5 h-2.5 bg-emerald-500 rounded-full border-2 border-slate-950 animate-pulse"></span>
-          </button>
-          <button className="p-2 text-slate-400 hover:text-blue-300 hover:bg-slate-800/50 rounded-full transition-colors cursor-pointer">
-            <Settings size={20} />
-          </button>
-          
-          <div 
-            onClick={() => setView('CITIZEN_DASHBOARD')}
-            className="w-10 h-10 rounded-full border-2 border-blue-400/50 cursor-pointer hover:border-blue-400 transition-colors bg-blue-500/20 flex items-center justify-center text-xs font-bold text-blue-200"
+
+        <div className="flex items-center gap-3 shrink-0">
+          <div
+            className="hidden sm:flex items-center gap-2 px-2.5 py-1.5 border-2 border-[#0A0A0A] bg-[#FAF9F6] font-mono text-[10px] font-bold uppercase tracking-wider tnum"
+            title={systemStatus?.device.gpu_name || 'Backend execution device'}
           >
-            PA
+            <span
+              className={`w-2 h-2 inline-block ${
+                systemStatus?.device.cuda_available ? 'bg-[#0A7A3E] brutal-blink' : 'bg-[#FF3D00]'
+              }`}
+            />
+            <span>{deviceLabel}</span>
           </div>
+
+          <button
+            onClick={() => setView('UPLOAD')}
+            className="brutal-btn flex items-center gap-2 px-4 py-2 bg-[#FF3D00] text-white border-2 border-[#0A0A0A] font-mono text-[11px] font-bold uppercase tracking-wider cursor-pointer"
+          >
+            <Upload size={14} strokeWidth={2.5} />
+            <span className="hidden sm:inline">Upload Footage</span>
+            <ArrowUpRight size={14} strokeWidth={2.5} className="sm:hidden" />
+          </button>
         </div>
       </div>
-    </nav>
+    </header>
   );
 }

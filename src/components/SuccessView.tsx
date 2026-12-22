@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
-import { ViewState } from '../types';
-import { SubmissionSummary } from '../types';
-import { Home, Download, Receipt, Clock, AlertCircle, Sparkles } from 'lucide-react';
+import { SubmissionSummary, ViewState } from '../types';
+import { Check, Download, Printer, Home } from 'lucide-react';
 
 interface SuccessViewProps {
   setView: (view: ViewState) => void;
@@ -11,123 +10,120 @@ interface SuccessViewProps {
 
 export default function SuccessView({ setView, fileName, submission }: SuccessViewProps) {
   const [downloaded, setDownloaded] = useState(false);
-  
-  // Dynamic Local Time Extraction
-  const getSubmissionTime = () => {
-    const now = submission?.submittedAt ? new Date(submission.submittedAt) : new Date();
-    let hours = now.getHours();
-    const minutes = now.getMinutes().toString().padStart(2, '0');
-    const ampm = hours >= 12 ? 'PM' : 'AM';
-    hours = hours % 12;
-    hours = hours ? hours : 12; // the hour '0' should be '12'
-    return `${hours.toString().padStart(2, '0')}:${minutes} ${ampm}`;
+
+  const formattedTime = submission?.submittedAt
+    ? new Date(submission.submittedAt).toLocaleString()
+    : new Date().toLocaleString();
+
+  const buildDocketText = () => {
+    if (submission?.reportText) return submission.reportText;
+    return [
+      'PARA AI — VERIFIED ROAD SAFETY REPORT',
+      `File: ${fileName}`,
+      `Delivery Mode: ${submission?.deliveryMode ?? 'mock'}`,
+      `Reference ID: ${submission?.trackingId ?? 'N/A'}`,
+      `Timestamp: ${formattedTime}`,
+      `Approved Incidents: ${submission?.incidentCount ?? 0}`,
+      `Reward Credits: ${submission?.rewardCredits ?? 0} Cr`,
+      '',
+      submission?.governmentResponse ?? 'Prepared locally.',
+    ].join('\n');
   };
 
-  const handlePdfDownload = () => {
+  const handleDownload = () => {
+    const content = buildDocketText();
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `PARA-AI-${submission?.trackingId || 'docket'}.txt`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
     setDownloaded(true);
-    setTimeout(() => {
-      setDownloaded(false);
-    }, 3000);
+    window.setTimeout(() => setDownloaded(false), 3000);
   };
+
+  const isMock = submission?.deliveryMode !== 'government';
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-6 md:p-16 relative overflow-hidden bg-slate-950">
-      {/* Background Atmospheric Glow */}
-      <div className="absolute inset-0 w-full h-full ambient-glow pointer-events-none z-0"></div>
-
-      {/* Main Success Card */}
-      <main className="w-full max-w-2xl bg-slate-900/80 backdrop-blur-xl rounded-2xl shadow-2xl border border-slate-800/60 p-8 md:p-12 flex flex-col items-center relative z-10">
-        
-        {/* Animated Checkmark */}
-        <div className="mb-8 check-wrapper">
-          <svg className="w-24 h-24" viewBox="0 0 52 52" xmlns="http://www.w3.org/2000/svg">
-            <circle className="check-circle" cx="26" cy="26" r="25"></circle>
-            <path className="check-path" d="M14.1 27.2l7.1 7.2 16.7-16.8"></path>
-          </svg>
-        </div>
-
-        {/* Header Information */}
-        <h1 className="font-display text-2xl md:text-3xl lg:text-4xl font-bold text-white mb-4 text-center tracking-tight">
-          {submission?.deliveryMode === 'mock' ? 'Mock Government Report Ready' : 'Report Delivered Successfully'}
-        </h1>
-
-        <div className="flex items-center gap-2 bg-blue-500/10 border border-blue-500/30 py-1.5 px-4 rounded-full mb-10">
-          <Receipt size={14} className="text-blue-300" />
-          <span className="font-display text-[10px] text-blue-300 font-bold uppercase tracking-wider">
-            {submission?.deliveryMode === 'mock' ? 'Mock reference' : 'Government receipt'}: {submission?.trackingId || 'Accepted — no tracking ID returned'}
+    <div className="min-h-screen bg-[#F0EEE9] brutal-grid pt-24 pb-16 px-4 md:px-10 flex items-center justify-center">
+      <main className="w-full max-w-3xl border-2 border-[#0A0A0A] bg-[#FAF9F6] brutal-card-shadow brutal-reveal">
+        <div className="px-6 py-4 bg-[#0A0A0A] text-[#F0EEE9] border-b-2 border-[#0A0A0A] flex items-center justify-between font-mono text-[11px] uppercase tracking-widest">
+          <span className="flex items-center gap-2">
+            <span className={`w-2.5 h-2.5 inline-block ${isMock ? 'bg-[#FF3D00]' : 'bg-[#0A7A3E]'}`} />
+            {isMock ? 'Mock Docket Prepared' : 'Authority Delivery Confirmed'}
           </span>
+          <span>{submission?.trackingId || 'LOCAL-RECEIPT'}</span>
         </div>
 
-        {/* Details Bento Grid */}
-        <div className="w-full grid grid-cols-1 sm:grid-cols-3 gap-4 mb-10">
-          {/* Bento Box: Submission Time */}
-          <div className="bg-slate-950/50 rounded-xl p-5 border border-slate-800/40 flex flex-col items-center sm:items-start text-center sm:text-left hover:bg-slate-900/50 transition-colors duration-300">
-            <div className="flex items-center gap-2 mb-2">
-              <Clock size={16} className="text-slate-500" />
-              <span className="font-display text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                Submission Time
-              </span>
+        <div className="p-6 md:p-10 space-y-8">
+          <div className="flex items-start gap-4">
+            <div className="w-14 h-14 bg-[#0A7A3E] text-white border-2 border-[#0A0A0A] flex items-center justify-center shrink-0">
+              <Check size={28} strokeWidth={3} />
             </div>
-            <span className="font-display text-lg font-bold text-slate-100 mt-1">
-              {getSubmissionTime()}
-            </span>
+            <div>
+              <h1 className="font-display text-3xl md:text-4xl font-bold uppercase tracking-tight leading-none">
+                {isMock ? 'Mock Report Ready' : 'Report Dispatched'}
+              </h1>
+              <p className="font-mono text-xs text-[#52524E] mt-2">
+                {submission?.governmentResponse ||
+                  'No external authority endpoint configured. Review and download the prepared docket below.'}
+              </p>
+            </div>
           </div>
 
-          {/* Bento Box: Incidents Reported */}
-          <div className="bg-slate-950/50 rounded-xl p-5 border border-slate-800/40 flex flex-col items-center sm:items-start text-center sm:text-left hover:bg-slate-900/50 transition-colors duration-300">
-            <div className="flex items-center gap-2 mb-2">
-              <AlertCircle size={16} className="text-slate-500" />
-              <span className="font-display text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                Incidents Detected
+          <div className="grid grid-cols-1 sm:grid-cols-3 border-2 border-[#0A0A0A] bg-[#F0EEE9] font-mono tnum">
+            <div className="p-4 border-b sm:border-b-0 sm:border-r border-[#0A0A0A]">
+              <span className="block text-[9px] uppercase text-[#52524E]">Timestamp</span>
+              <span className="text-xs font-bold block mt-1">{formattedTime}</span>
+            </div>
+            <div className="p-4 border-b sm:border-b-0 sm:border-r border-[#0A0A0A]">
+              <span className="block text-[9px] uppercase text-[#52524E]">Approved Incidents</span>
+              <span className="text-2xl font-bold">{submission?.incidentCount ?? 0}</span>
+            </div>
+            <div className="p-4">
+              <span className="block text-[9px] uppercase text-[#52524E]">Rewards Credited</span>
+              <span className="text-2xl font-bold text-[#0A7A3E]">
+                +{submission?.rewardCredits ?? 0} Cr
               </span>
             </div>
-            <span className="font-display text-lg font-bold text-slate-100 mt-1">
-              {submission?.incidentCount ?? 0}
-            </span>
           </div>
 
-          {/* Bento Box: Reward Status */}
-          <div className="bg-slate-950/50 rounded-xl p-5 border border-emerald-500/20 relative overflow-hidden flex flex-col items-center sm:items-start text-center sm:text-left hover:bg-slate-900/50 transition-colors duration-300">
-            <div className="absolute -top-4 -right-4 w-16 h-16 bg-emerald-500/5 rounded-full blur-xl pointer-events-none"></div>
-            <div className="flex items-center gap-2 mb-2">
-              <Sparkles size={16} className="text-emerald-400" />
-              <span className="font-display text-[10px] font-bold text-emerald-400 uppercase tracking-wider">
-                Reward Awarded
-              </span>
-            </div>
-            <span className="font-display text-lg font-bold text-emerald-300 mt-1">
-              +{submission?.rewardCredits ?? 0} <span className="text-slate-500 text-xs font-normal">Cr</span>
+          <div className="space-y-2">
+            <span className="font-mono text-[10px] font-bold uppercase tracking-widest text-[#52524E]">
+              Generated Docket Payload
             </span>
+            <pre className="w-full max-h-64 overflow-y-auto whitespace-pre-wrap text-left text-xs leading-relaxed text-[#F0EEE9] bg-[#0A0A0A] border-2 border-[#0A0A0A] p-4 font-mono">
+              {buildDocketText()}
+            </pre>
+          </div>
+
+          <div className="flex flex-wrap gap-3">
+            <button
+              onClick={() => setView('CITIZEN_DASHBOARD')}
+              className="brutal-btn flex items-center gap-2 px-6 py-3 bg-[#FF3D00] text-white border-2 border-[#0A0A0A] font-mono text-xs font-bold uppercase tracking-wider cursor-pointer"
+            >
+              <Home size={15} />
+              Open Ledger
+            </button>
+            <button
+              onClick={handleDownload}
+              className="brutal-btn flex items-center gap-2 px-6 py-3 bg-[#FAF9F6] text-[#0A0A0A] border-2 border-[#0A0A0A] font-mono text-xs font-bold uppercase tracking-wider cursor-pointer"
+            >
+              <Download size={15} />
+              {downloaded ? 'Saved Docket (.txt)' : 'Download Docket'}
+            </button>
+            <button
+              onClick={() => window.print()}
+              className="px-5 py-3 bg-[#FAF9F6] text-[#0A0A0A] border-2 border-[#0A0A0A] hover:bg-[#0A0A0A] hover:text-[#F0EEE9] font-mono text-xs font-bold uppercase tracking-wider flex items-center gap-2 cursor-pointer transition-colors"
+            >
+              <Printer size={15} />
+              Print
+            </button>
           </div>
         </div>
-
-        {submission?.governmentResponse && <p className="mt-6 text-center text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 rounded-lg px-4 py-3">{submission.governmentResponse}</p>}
-        {submission?.reportText && <pre className="mt-4 w-full whitespace-pre-wrap text-left text-xs leading-5 text-slate-300 bg-slate-950 border border-slate-800 rounded-lg p-4 font-sans">{submission.reportText}</pre>}
-
-        {/* Action Buttons */}
-        <div className="flex flex-col sm:flex-row w-full gap-4 justify-center">
-          <button 
-            onClick={() => setView('CITIZEN_DASHBOARD')}
-            className="bg-blue-500 hover:bg-blue-400 text-white hover:scale-[1.02] active:scale-95 transition-all duration-300 shadow-[0_4px_20px_rgba(59,130,246,0.2)] hover:shadow-[0_4px_25px_rgba(59,130,246,0.3)] px-8 py-3.5 rounded-xl font-medium text-xs flex items-center justify-center gap-2 cursor-pointer"
-          >
-            <Home size={16} />
-            Return to Dashboard
-          </button>
-          
-          <button 
-            onClick={handlePdfDownload}
-            className="bg-transparent border border-slate-700 text-slate-300 hover:bg-slate-800 hover:border-slate-500 active:scale-95 transition-all duration-200 px-8 py-3.5 rounded-xl font-medium text-xs flex items-center justify-center gap-2 cursor-pointer relative"
-          >
-            <Download size={16} />
-            {downloaded ? 'PDF Downloaded!' : 'Download Summary PDF'}
-          </button>
-        </div>
-
-        {downloaded && (
-          <div className="mt-6 text-emerald-400 text-xs font-medium flex items-center gap-1.5 animate-bounce">
-            <Sparkles size={14} /> Summary report PDF successfully generated and saved to device!
-          </div>
-        )}
       </main>
     </div>
   );

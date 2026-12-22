@@ -62,8 +62,13 @@ class OpenCVPlateDetector:
                 self.settings.plate_canny_lower_threshold,
                 self.settings.plate_canny_upper_threshold,
             )
-            contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+            # Close small edge gaps so rectangular license-plate borders form
+            # solid contours instead of zero-area open polylines.
+            morph_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 3))
+            closed = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, morph_kernel)
+            contours, _ = cv2.findContours(closed, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
 
+            crop_height = max(y2 - y1, 1)
             candidates: list[PlateCandidate] = []
             for contour in contours:
                 local_x, local_y, width, height = cv2.boundingRect(contour)
@@ -71,7 +76,12 @@ class OpenCVPlateDetector:
                     continue
                 contour_area = cv2.contourArea(contour)
                 rectangle_fill = contour_area / max(width * height, 1)
-                score = min(1.0, max(0.0, (rectangle_fill + 0.5) / 1.5))
+                # Plates sit on the lower half of the motorcycle/rider crop.
+                vertical_center = (local_y + height * 0.5) / crop_height
+                position_bonus = 0.15 if vertical_center >= 0.45 else 0.0
+                score = min(1.0, max(0.0, rectangle_fill * 0.85 + position_bonus))
+                if score < self.settings.plate_confidence:
+                    continue
                 box = BoundingBox(
                     left=x1 + local_x,
                     top=y1 + local_y,

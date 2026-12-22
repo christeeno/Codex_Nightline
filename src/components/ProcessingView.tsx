@@ -1,7 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ViewState } from '../types';
-import { AlertCircle, Check, ShieldAlert, Eye, Lock } from 'lucide-react';
+import { AlertTriangle, Check, RotateCcw, ArrowLeft } from 'lucide-react';
 import { api, ApiReport } from '../api';
+import PipelineCube3D from './PipelineCube3D';
 
 interface ProcessingViewProps {
   setView: (view: ViewState) => void;
@@ -9,308 +10,240 @@ interface ProcessingViewProps {
   onCompleted: () => Promise<void>;
 }
 
-const DECORATIVE_LOGS = [
-  "det_0x8f: vehicle_stalled",
-  "lane_drift: true (0.89)",
-  "track_car_0x1b: class_sedan",
-  "intersection_entry: speed_42kmh",
-  "yolo_v8: pothole_detected (0.76)",
-  "double_yellow_crossing: flagged",
-  "helmet_detect: missing (rider_02)"
-];
-
 export default function ProcessingView({ setView, report, onCompleted }: ProcessingViewProps) {
   const [progress, setProgress] = useState(0);
-  const [framesProcessed, setFramesProcessed] = useState(0);
+  const [framesRead, setFramesRead] = useState(0);
+  const [framesTotal, setFramesTotal] = useState(report?.metadata.frame_count || 0);
   const [estCompletion, setEstCompletion] = useState('--:--');
-  const [currentDetections, setCurrentDetections] = useState(0);
+  const [stageText, setStageText] = useState('Queued for worker');
+  const [detectionsCount, setDetectionsCount] = useState(0);
   const [liveIncidents, setLiveIncidents] = useState(0);
-  const [floatingLogs, setFloatingLogs] = useState<string[]>([DECORATIVE_LOGS[0], DECORATIVE_LOGS[1]]);
+  const [device, setDevice] = useState('auto');
+  const [inferenceMode, setInferenceMode] = useState('auto');
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const [pollEpoch, setPollEpoch] = useState(0);
 
   useEffect(() => {
-    if (!report) { setView('UPLOAD'); return; }
-    let active = true;
+    if (!report) {
+      setView('UPLOAD');
+      return;
+    }
+
+    let cancelled = false;
+    let timerId: number | undefined;
+
+    // Recursive setTimeout avoids overlapping requests and duplicate transitions
+    // while await onCompleted() is in flight.
     const poll = async () => {
       try {
         const data = await api.progress(report.id);
-        if (!active) return;
+        if (cancelled) return;
+
         setProgress(data.percent_complete);
-        setFramesProcessed(data.frames_read);
-        const seconds = Math.ceil(data.estimated_time_remaining);
+        setFramesRead(data.frames_read);
+        if (data.frames_total) setFramesTotal(data.frames_total);
+        const seconds = Math.max(0, Math.ceil(data.estimated_time_remaining || 0));
         setEstCompletion(`${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`);
-        setCurrentDetections(Math.max(0, Math.floor(data.percent_complete / 35)));
-        setLiveIncidents(Math.max(0, Math.floor(data.percent_complete / 50)));
-        setFloatingLogs([data.current_stage, data.error || DECORATIVE_LOGS[Math.min(DECORATIVE_LOGS.length - 1, Math.floor(data.percent_complete / 20))]]);
+        setStageText(data.current_stage || 'Processing');
+        setDetectionsCount(data.detections_count ?? 0);
+        setLiveIncidents(data.live_incidents ?? 0);
+        if (data.device) setDevice(data.device);
+        if (data.inference_mode) setInferenceMode(data.inference_mode);
+        if (Array.isArray(data.model_warnings)) setWarnings(data.model_warnings);
+
         if (data.status === 'READY_FOR_REVIEW' || data.status === 'completed') {
           setFailed(false);
+          setErrorMessage(null);
           await onCompleted();
-          if (active) setView('CONSOLE');
+          if (!cancelled) setView('CONSOLE');
+          return;
         }
+
         if (data.status === 'FAILED' || data.status === 'failed') {
           setFailed(true);
-          setFloatingLogs(['Processing failed', data.error || 'You can retry this analysis.']);
+          setErrorMessage(data.error || 'Analysis failed. Inspect backend logs or retry.');
+          return;
         }
-      } catch (error) {
-        if (active) setFloatingLogs(['Connection issue', error instanceof Error ? error.message : 'Unable to read processing progress.']);
+
+        timerId = window.setTimeout(() => void poll(), 900);
+      } catch (err) {
+        if (cancelled) return;
+        setStageText('Connection interrupted — retrying...');
+        setErrorMessage(err instanceof Error ? err.message : 'Unable to reach backend progress endpoint.');
+        timerId = window.setTimeout(() => void poll(), 1800);
       }
     };
-    void poll();
-    const interval = window.setInterval(() => void poll(), 1000);
-    return () => { active = false; window.clearInterval(interval); };
-  }, [onCompleted, report, setView]);
 
-  const currentPhase = () => {
-    if (progress < 25) return 0; // Upload complete
-    if (progress < 60) return 1; // Traffic Analysis Active
-    if (progress < 85) return 2; // Road Integrity Scan
-    return 3; // Synthesizing Report
-  };
+    void poll();
+    return () => {
+      cancelled = true;
+      if (timerId !== undefined) window.clearTimeout(timerId);
+    };
+  }, [onCompleted, report, setView, pollEpoch]);
 
   const retryAnalysis = async () => {
-    if (!report) return;
+    if (!report || retrying) return;
     setRetrying(true);
+    setErrorMessage(null);
     try {
-      await api.analyze(report.id);
+      await api.analyze(report.id, { mode: 'auto' });
       setFailed(false);
       setProgress(0);
-      setFramesProcessed(0);
-      setFloatingLogs(['Analysis restarted', 'Preparing video frames...']);
-    } catch (error) {
-      setFloatingLogs(['Could not restart analysis', error instanceof Error ? error.message : 'Please try again.']);
+      setFramesRead(0);
+      setDetectionsCount(0);
+      setLiveIncidents(0);
+      setWarnings([]);
+      setStageText('Restarting analysis...');
+      setPollEpoch(v => v + 1);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Could not restart analysis.');
     } finally {
       setRetrying(false);
     }
   };
 
+  const phaseIndex = failed ? -1 : progress < 10 ? 0 : progress < 55 ? 1 : progress < 95 ? 2 : 3;
+
   return (
-    <div className="h-screen bg-slate-950 text-slate-100 overflow-hidden flex flex-col justify-between select-none">
-      {/* Suppressed Header */}
-      <header className="w-full flex justify-between items-center px-6 md:px-16 h-20 bg-slate-950/80 backdrop-blur-xl border-b border-slate-800/40 z-50">
-        <div className="flex items-center gap-3">
-          <span className="font-display text-2xl font-bold tracking-tighter text-blue-300">
-            PARA AI
-          </span>
-          <span className="px-2 py-0.5 bg-slate-800 rounded font-display text-[10px] text-slate-400 font-medium ml-2 uppercase tracking-wider">
-            V3.2 Active
-          </span>
+    <div className="min-h-screen bg-[#0A0A0A] text-[#F0EEE9] flex flex-col justify-between">
+      {/* Top strip */}
+      <header className="px-6 md:px-10 h-16 border-b-2 border-[#F0EEE9]/25 flex items-center justify-between gap-4">
+        <div className="flex items-center gap-3 font-mono text-xs uppercase tracking-widest min-w-0">
+          <span className={`w-3 h-3 inline-block shrink-0 ${failed ? 'bg-[#FF3D00]' : 'bg-[#FF3D00] brutal-blink'}`} />
+          <span className="font-bold truncate">{report?.filename || 'dashcam_video'}</span>
+          <span className="hidden sm:inline text-[#F0EEE9]/45">//</span>
+          <span className="hidden sm:inline text-[#F0EEE9]/70">{device.toUpperCase()}</span>
         </div>
-        <div className="flex items-center gap-3">
+
+        <div className="flex items-center gap-2 shrink-0">
           {failed && (
             <button
               onClick={() => void retryAnalysis()}
               disabled={retrying}
-              className="font-display text-xs text-blue-300 border border-blue-400/40 hover:bg-blue-500/10 disabled:cursor-wait disabled:opacity-60 px-4 py-2 rounded-lg transition-all duration-300 flex items-center gap-1.5 cursor-pointer"
+              className="px-4 py-2 bg-[#FF3D00] text-white border-2 border-[#F0EEE9] font-mono text-[11px] font-bold uppercase tracking-wider flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
-              {retrying ? 'Restarting...' : 'Retry Analysis'}
+              <RotateCcw size={13} />
+              {retrying ? 'Restarting...' : 'Retry'}
             </button>
           )}
           <button
             onClick={() => setView('UPLOAD')}
-            className="font-display text-xs text-red-400 border border-red-500/30 hover:bg-red-500/10 px-4 py-2 rounded-lg transition-all duration-300 flex items-center gap-1.5 cursor-pointer"
+            className="px-4 py-2 border-2 border-[#F0EEE9]/40 hover:border-[#F0EEE9] font-mono text-[11px] font-bold uppercase tracking-wider flex items-center gap-1.5 cursor-pointer"
           >
-            <AlertCircle size={14} /> 
-            Abort
+            <ArrowLeft size={13} />
+            Back
           </button>
         </div>
       </header>
 
-      {/* Main Content Area */}
-      <main className="flex-1 flex flex-col lg:flex-row p-6 md:p-12 gap-8 max-w-7xl mx-auto w-full items-center justify-center relative">
-        {/* Background decorative elements */}
-        <div className="absolute inset-0 overflow-hidden pointer-events-none -z-10">
-          <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-blue-500/5 rounded-full blur-[100px]"></div>
-          <div className="absolute bottom-1/4 right-1/4 w-64 h-64 bg-emerald-500/5 rounded-full blur-[80px]"></div>
-        </div>
+      {/* Main grid */}
+      <main className="flex-1 grid grid-cols-1 lg:grid-cols-12">
+        {/* Left: Phase readout + real counters */}
+        <div className="lg:col-span-5 p-6 md:p-10 border-b-2 lg:border-b-0 lg:border-r-2 border-[#F0EEE9]/25 flex flex-col justify-between gap-8">
+          <div className="space-y-6">
+            <div>
+              <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#FF3D00] font-bold">
+                {failed ? 'WORKER ERROR' : `MODE: ${inferenceMode.toUpperCase()}`}
+              </span>
+              <h1 className="font-display text-5xl md:text-7xl font-bold tracking-tighter tnum mt-2 leading-none">
+                {failed ? 'HALT' : `${Math.round(progress)}%`}
+              </h1>
+              <p className="font-mono text-xs text-[#F0EEE9]/70 mt-3 uppercase tracking-wider">
+                {stageText}
+              </p>
+            </div>
 
-        {/* Left Column: Metrics & Phases */}
-        <div className="w-full lg:w-1/3 flex flex-col gap-6 z-10">
-          {/* Phase List */}
-          <div className="glass-panel rounded-2xl p-6 flex flex-col gap-4">
-            <h3 className="font-display text-lg font-bold text-white border-b border-slate-800 pb-2">
-              Execution Sequence
-            </h3>
-            <ul className="flex flex-col gap-4 text-sm font-medium">
-              <li className={`flex items-center gap-3 ${currentPhase() >= 0 ? 'text-blue-300' : 'text-slate-500'}`}>
-                <div className={`w-6 h-6 rounded-full flex items-center justify-center ${currentPhase() >= 1 ? 'bg-blue-500/20 text-blue-300' : 'border border-slate-700'}`}>
-                  {currentPhase() >= 1 ? <Check size={12} /> : <span className="w-1.5 h-1.5 rounded-full bg-slate-500"></span>}
-                </div>
-                <span>Uploading Source Data</span>
-              </li>
+            {/* Brutalist linear bar */}
+            <div className="w-full h-5 border-2 border-[#F0EEE9] bg-[#161616]">
+              <div
+                className={`h-full transition-all duration-300 ${failed ? 'bg-[#FF3D00]/40' : 'bg-[#FF3D00]'}`}
+                style={{ width: `${failed ? 100 : Math.min(100, progress)}%` }}
+              />
+            </div>
 
-              <li className={`flex items-center gap-3 ${currentPhase() === 1 ? 'text-blue-300' : currentPhase() > 1 ? 'text-blue-300' : 'text-slate-500'}`}>
-                <div className="relative w-6 h-6 flex items-center justify-center">
-                  {currentPhase() === 1 ? (
-                    <>
-                      <div className="absolute inset-0 rounded-full border-2 border-blue-400 border-t-transparent animate-spin"></div>
-                      <div className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-pulse"></div>
-                    </>
-                  ) : currentPhase() > 1 ? (
-                    <div className="w-6 h-6 rounded-full bg-blue-500/20 text-blue-300 flex items-center justify-center">
-                      <Check size={12} />
-                    </div>
-                  ) : (
-                    <div className="w-6 h-6 rounded-full border border-slate-800 flex items-center justify-center">
-                      <span className="w-1.5 h-1.5 rounded-full bg-slate-700"></span>
-                    </div>
-                  )}
-                </div>
-                <span className={currentPhase() === 1 ? 'glow-text font-bold text-blue-300' : ''}>
-                  Traffic Analysis Active
-                </span>
-              </li>
-
-              <li className={`flex items-center gap-3 ${currentPhase() === 2 ? 'text-blue-300' : currentPhase() > 2 ? 'text-blue-300' : 'text-slate-500'}`}>
-                <div className="relative w-6 h-6 flex items-center justify-center">
-                  {currentPhase() === 2 ? (
-                    <>
-                      <div className="absolute inset-0 rounded-full border-2 border-blue-400 border-t-transparent animate-spin"></div>
-                      <div className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-pulse"></div>
-                    </>
-                  ) : currentPhase() > 2 ? (
-                    <div className="w-6 h-6 rounded-full bg-blue-500/20 text-blue-300 flex items-center justify-center">
-                      <Check size={12} />
-                    </div>
-                  ) : (
-                    <div className="w-6 h-6 rounded-full border border-slate-800 flex items-center justify-center">
-                      <span className="w-1.5 h-1.5 rounded-full bg-slate-700"></span>
-                    </div>
-                  )}
-                </div>
-                <span className={currentPhase() === 2 ? 'glow-text font-bold text-blue-300' : ''}>
-                  Road Integrity Scan
-                </span>
-              </li>
-
-              <li className={`flex items-center gap-3 ${currentPhase() === 3 ? 'text-blue-300' : 'text-slate-500'}`}>
-                <div className="relative w-6 h-6 flex items-center justify-center">
-                  {currentPhase() === 3 ? (
-                    <>
-                      <div className="absolute inset-0 rounded-full border-2 border-blue-400 border-t-transparent animate-spin"></div>
-                      <div className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-pulse"></div>
-                    </>
-                  ) : (
-                    <div className="w-6 h-6 rounded-full border border-slate-800 flex items-center justify-center">
-                      <span className="w-1.5 h-1.5 rounded-full bg-slate-700"></span>
-                    </div>
-                  )}
-                </div>
-                <span className={currentPhase() === 3 ? 'glow-text font-bold text-blue-300' : ''}>
-                  Synthesizing Report
-                </span>
-              </li>
-            </ul>
+            {/* Pipeline stages */}
+            <ol className="space-y-2 font-mono text-xs uppercase tracking-wider">
+              {[
+                '01 Video Validation & Queue',
+                '02 Traffic & Helmet Pass (5 FPS)',
+                '03 Pothole ROI Scan (2 FPS)',
+                '04 Evidence Packaging & Commit',
+              ].map((label, idx) => {
+                const done = !failed && phaseIndex > idx;
+                const active = !failed && phaseIndex === idx;
+                return (
+                  <li
+                    key={label}
+                    className={`flex items-center justify-between px-3 py-2.5 border ${
+                      active
+                        ? 'border-[#FF3D00] bg-[#FF3D00]/15 text-white font-bold'
+                        : done
+                        ? 'border-[#0A7A3E] text-[#4ade80]'
+                        : 'border-[#F0EEE9]/15 text-[#F0EEE9]/45'
+                    }`}
+                  >
+                    <span>{label}</span>
+                    {done && <Check size={14} strokeWidth={3} />}
+                    {active && <span className="w-2 h-2 bg-[#FF3D00] brutal-blink" />}
+                  </li>
+                );
+              })}
+            </ol>
           </div>
 
-          {/* Mini Metrics Grid */}
-          <div className="grid grid-cols-2 gap-4">
-            <div className="glass-panel rounded-xl p-4 flex flex-col gap-1">
-              <span className="font-display text-[10px] text-slate-400 uppercase tracking-wider font-semibold">
-                Frames Processed
+          {/* Real telemetry counters */}
+          <div className="grid grid-cols-2 gap-3 font-mono tnum">
+            <div className="border border-[#F0EEE9]/25 p-3">
+              <span className="block text-[9px] uppercase text-[#F0EEE9]/50">Frames Read</span>
+              <span className="text-xl font-bold">
+                {framesRead.toLocaleString()}
+                <span className="text-xs text-[#F0EEE9]/45 font-normal"> / {framesTotal.toLocaleString()}</span>
               </span>
-              <div className="flex items-end gap-1.5">
-                <span className="text-2xl font-bold text-slate-100 tracking-tight">
-                  {framesProcessed.toLocaleString()}
-                </span>
-                <span className="text-xs text-slate-500 font-medium mb-1">/ {(report?.metadata.frame_count || 0).toLocaleString()}</span>
-              </div>
             </div>
-            <div className="glass-panel rounded-xl p-4 flex flex-col gap-1">
-              <span className="font-display text-[10px] text-slate-400 uppercase tracking-wider font-semibold">
-                Est. Completion
-              </span>
-              <span className="text-2xl font-bold text-blue-300 tracking-tight glow-text">
-                {estCompletion}
-              </span>
+            <div className="border border-[#F0EEE9]/25 p-3">
+              <span className="block text-[9px] uppercase text-[#F0EEE9]/50">ETA</span>
+              <span className="text-xl font-bold text-[#FF3D00]">{estCompletion}</span>
+            </div>
+            <div className="border border-[#F0EEE9]/25 p-3">
+              <span className="block text-[9px] uppercase text-[#F0EEE9]/50">Raw Detections</span>
+              <span className="text-xl font-bold">{detectionsCount}</span>
+            </div>
+            <div className="border border-[#F0EEE9]/25 p-3">
+              <span className="block text-[9px] uppercase text-[#F0EEE9]/50">Unique Incidents</span>
+              <span className="text-xl font-bold">{liveIncidents}</span>
             </div>
           </div>
         </div>
 
-        {/* Center/Right Column: The AI Visualization Core */}
-        <div className="w-full lg:w-2/3 flex items-center justify-center relative aspect-square max-h-[500px] z-10">
-          {/* Outer Ring */}
-          <div className="absolute inset-0 rounded-full border border-slate-800/40 animate-spin" style={{ animationDuration: '24s', animationDirection: 'reverse' }}></div>
-          {/* Middle Ring (Dashed) */}
-          <div className="absolute inset-8 rounded-full border border-dashed border-blue-500/10 animate-spin" style={{ animationDuration: '18s' }}></div>
-          {/* Inner Glow Ring */}
-          <div className="absolute inset-20 rounded-full border-2 border-blue-500/20 animate-pulse shadow-[0_0_40px_rgba(59,130,246,0.15)]"></div>
+        {/* Right: 3D Frame Stack + Warnings */}
+        <div className="lg:col-span-7 flex flex-col">
+          <div className="px-5 py-2.5 border-b border-[#F0EEE9]/20 font-mono text-[10px] uppercase tracking-widest flex justify-between">
+            <span>3D Frame-Sampling Stack</span>
+            <span className="text-[#F0EEE9]/50">GREEN = SCANNED // ORANGE = ACTIVE</span>
+          </div>
+          <PipelineCube3D progress={progress} failed={failed} className="w-full h-[320px] lg:flex-1" />
 
-          {/* Core Progress Circle */}
-          <div className="relative w-64 h-64 md:w-80 md:h-80 rounded-full bg-slate-950/90 shadow-[0_0_50px_rgba(59,130,246,0.15)] flex flex-col items-center justify-center border border-slate-800/40">
-            {/* SVG Progress Arc */}
-            <svg className="absolute inset-0 w-full h-full transform -rotate-90" viewBox="0 0 100 100">
-              <circle cx="50" cy="50" fill="none" r="46" stroke="rgba(30, 41, 59, 0.4)" strokeWidth="2"></circle>
-              {/* 2 * pi * 46 = 289 */}
-              <circle 
-                className="transition-all duration-300 ease-out" 
-                cx="50" 
-                cy="50" 
-                fill="none" 
-                r="46" 
-                stroke="#4d8eff" 
-                strokeWidth="3.5" 
-                strokeDasharray="289" 
-                strokeDashoffset={289 - (289 * progress) / 100}
-              ></circle>
-            </svg>
-            
-            <span className="font-display text-[11px] font-bold text-blue-300 uppercase tracking-widest mb-2 glow-text">
-              Analyzing
-            </span>
-            <span className="font-display text-5xl md:text-6xl font-bold text-slate-100">
-              {progress}<span className="text-2xl text-slate-500 ml-1">%</span>
-            </span>
-            {/* Micro-status */}
-            <div className="mt-6 flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-900 border border-slate-800/50">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-              <span className="font-display text-[10px] font-medium text-slate-400 uppercase tracking-wider">
-                Deep Vision Engine
-              </span>
+          {(errorMessage || warnings.length > 0) && (
+            <div className="p-5 border-t-2 border-[#F0EEE9]/25 space-y-2 bg-[#141414] font-mono text-xs">
+              {errorMessage && (
+                <div className="flex items-start gap-2.5 text-[#FF3D00]">
+                  <AlertTriangle size={15} className="shrink-0 mt-0.5" />
+                  <span>{errorMessage}</span>
+                </div>
+              )}
+              {warnings.map((w, idx) => (
+                <div key={idx} className="flex items-start gap-2.5 text-[#F5C542] text-[11px]">
+                  <AlertTriangle size={13} className="shrink-0 mt-0.5" />
+                  <span>{w}</span>
+                </div>
+              ))}
             </div>
-          </div>
-
-          {/* Floating Data Snippets (Decorative & Interactive) */}
-          <div className="absolute top-1/4 left-4 glass-panel rounded-lg px-3 py-1.5 border border-blue-500/20 text-[11px] text-blue-300 font-mono opacity-85 shadow-lg select-none">
-            {floatingLogs[0]}
-          </div>
-          <div className="absolute bottom-1/4 right-4 glass-panel rounded-lg px-3 py-1.5 border border-emerald-500/20 text-[11px] text-emerald-300 font-mono opacity-85 shadow-lg select-none">
-            {floatingLogs[1]}
-          </div>
+          )}
         </div>
       </main>
-
-      {/* Bottom Metrics Bar */}
-      <footer className="w-full bg-slate-950/90 border-t border-slate-800/40 p-4 px-6 md:px-16 flex justify-between items-center z-50 text-xs">
-        <div className="flex gap-8">
-          <div className="flex items-center gap-2.5">
-            <Eye className="text-slate-500" size={18} />
-            <div className="flex flex-col">
-              <span className="font-display text-[9px] text-slate-500 uppercase tracking-wider font-semibold">
-                Current Detections
-              </span>
-              <span className="font-sans text-sm text-slate-200 font-semibold leading-none mt-0.5">
-                {currentDetections}
-              </span>
-            </div>
-          </div>
-          <div className="w-px h-6 bg-slate-800/50 hidden md:block"></div>
-          <div className="flex items-center gap-2.5">
-            <ShieldAlert className="text-red-400" size={18} />
-            <div className="flex flex-col">
-              <span className="font-display text-[9px] text-slate-500 uppercase tracking-wider font-semibold">
-                Live Incidents
-              </span>
-              <span className="font-sans text-sm text-red-400 font-semibold leading-none mt-0.5">
-                {liveIncidents}
-              </span>
-            </div>
-          </div>
-        </div>
-        <div className="font-display text-[10px] text-slate-500 flex items-center gap-1">
-          <Lock size={12} /> End-to-End Encrypted
-        </div>
-      </footer>
     </div>
   );
 }

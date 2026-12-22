@@ -1,437 +1,490 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ViewState, Incident } from '../types';
-import { 
-  Check, 
-  X, 
-  ChevronRight, 
-  Sparkles, 
-  ShieldAlert, 
-  Eye, 
-  RotateCcw, 
-  Cpu, 
+import { ApiReport } from '../api';
+import {
+  Check,
+  X,
   Search,
-  Filter,
-  CheckCircle2,
-  XCircle,
-  Clock
+  Send,
+  Upload,
+  Play,
+  ImageOff,
+  Film,
 } from 'lucide-react';
 
 interface ConsoleViewProps {
   setView: (view: ViewState) => void;
+  report: ApiReport | null;
   incidents: Incident[];
   onReview: (incidentId: string, action: 'APPROVE' | 'REJECT') => Promise<void>;
   onSubmit: () => Promise<void>;
   canSubmit: boolean;
 }
 
-export default function ConsoleView({ setView, incidents, onReview, onSubmit, canSubmit }: ConsoleViewProps) {
+export default function ConsoleView({
+  setView,
+  report,
+  incidents,
+  onReview,
+  onSubmit,
+  canSubmit,
+}: ConsoleViewProps) {
   const [selectedId, setSelectedId] = useState<string>(incidents[0]?.id || '');
   const [filterType, setFilterType] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
+  const [imgFailed, setImgFailed] = useState(false);
+  const [mediaMode, setMediaMode] = useState<'evidence' | 'video'>('evidence');
+
   const videoRef = useRef<HTMLVideoElement>(null);
-
-  // Active Incident
-  const activeIncident = incidents.find(inc => inc.id === selectedId) || incidents[0];
-
-  // Counters
-  const countPendingByType = (type: string) => {
-    return incidents.filter(inc => inc.type === type && inc.status === 'Pending').length;
-  };
-
-  useEffect(() => {
-    if (!incidents.find(item => item.id === selectedId)) setSelectedId(incidents[0]?.id || '');
-  }, [incidents, selectedId]);
-
-  useEffect(() => {
-    const incident = incidents.find(item => item.id === selectedId);
-    if (incident && videoRef.current && incident.timestampSeconds !== undefined) {
-      videoRef.current.currentTime = incident.timestampSeconds;
-    }
-  }, [incidents, selectedId]);
-
-  const handleAction = async (id: string, action: 'APPROVE' | 'REJECT') => {
-    const inc = incidents.find(i => i.id === id);
-    if (!inc) return;
-
-    const isPending = inc.status === 'Pending';
-    if (!isPending) {
-      showToast(`Incident already processed as ${inc.status}`);
-      return;
-    }
-
-    try {
-      await onReview(id, action);
-      showToast(action === 'APPROVE' ? `Citation approved! +${inc.rewardCr} Cr credited.` : 'Incident marked as false positive.');
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : 'Unable to save the review.');
-      return;
-    }
-
-    // Auto-select next pending incident
-    const nextPending = incidents.find(item => item.id !== id && item.status === 'Pending');
-    if (nextPending) {
-      setTimeout(() => {
-        setSelectedId(nextPending.id);
-      }, 500);
-    }
-  };
-
-  const showToast = (msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => {
-      setToastMessage(null);
-    }, 3500);
-  };
+  const toastTimerRef = useRef<number | undefined>(undefined);
+  const selectTimerRef = useRef<number | undefined>(undefined);
 
   const filteredIncidents = incidents.filter(inc => {
     const matchesFilter = filterType === 'All' || inc.type === filterType;
-    const matchesSearch = inc.title.toLowerCase().includes(searchQuery.toLowerCase()) || 
-                          inc.licensePlate.toLowerCase().includes(searchQuery.toLowerCase());
+    const query = searchQuery.trim().toLowerCase();
+    const matchesSearch =
+      !query ||
+      inc.title.toLowerCase().includes(query) ||
+      inc.licensePlate.toLowerCase().includes(query) ||
+      inc.trackingId.toLowerCase().includes(query);
     return matchesFilter && matchesSearch;
   });
 
+  const activeIncident =
+    filteredIncidents.find(inc => inc.id === selectedId) ||
+    incidents.find(inc => inc.id === selectedId) ||
+    filteredIncidents[0] ||
+    incidents[0];
+
+  useEffect(() => {
+    if (incidents.length > 0 && !incidents.some(item => item.id === selectedId)) {
+      setSelectedId(incidents[0].id);
+    }
+  }, [incidents, selectedId]);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [activeIncident?.id, activeIncident?.evidenceUrl]);
+
+  useEffect(() => {
+    if (activeIncident && videoRef.current && activeIncident.timestampSeconds !== undefined) {
+      videoRef.current.currentTime = activeIncident.timestampSeconds;
+    }
+  }, [activeIncident, mediaMode]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== undefined) window.clearTimeout(toastTimerRef.current);
+      if (selectTimerRef.current !== undefined) window.clearTimeout(selectTimerRef.current);
+    };
+  }, []);
+
+  const showToast = (msg: string) => {
+    setToastMessage(msg);
+    if (toastTimerRef.current !== undefined) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToastMessage(null), 3200);
+  };
+
+  const handleAction = async (id: string, action: 'APPROVE' | 'REJECT') => {
+    const inc = incidents.find(i => i.id === id);
+    if (!inc || reviewing) return;
+    if (inc.status !== 'Pending') {
+      showToast(`Already marked as ${inc.status}.`);
+      return;
+    }
+    setReviewing(true);
+    try {
+      await onReview(id, action);
+      showToast(action === 'APPROVE' ? `Approved (+${inc.rewardCr} Cr).` : 'Rejected as false positive.');
+      const nextPending = incidents.find(item => item.id !== id && item.status === 'Pending');
+      if (nextPending) {
+        if (selectTimerRef.current !== undefined) window.clearTimeout(selectTimerRef.current);
+        selectTimerRef.current = window.setTimeout(() => setSelectedId(nextPending.id), 250);
+      }
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Unable to save review.');
+    } finally {
+      setReviewing(false);
+    }
+  };
+
+  const handleSubmit = async () => {
+    if (!canSubmit || submitting) return;
+    setSubmitting(true);
+    try {
+      await onSubmit();
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Submission failed.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // Keyboard review shortcuts (A = approve, R = reject, J/K = next/prev)
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      if (!activeIncident) return;
+      const idx = filteredIncidents.findIndex(item => item.id === activeIncident.id);
+      if (event.key === 'j' || event.key === 'J') {
+        if (idx >= 0 && idx < filteredIncidents.length - 1) setSelectedId(filteredIncidents[idx + 1].id);
+      } else if (event.key === 'k' || event.key === 'K') {
+        if (idx > 0) setSelectedId(filteredIncidents[idx - 1].id);
+      } else if ((event.key === 'a' || event.key === 'A') && activeIncident.status === 'Pending') {
+        void handleAction(activeIncident.id, 'APPROVE');
+      } else if ((event.key === 'r' || event.key === 'R') && activeIncident.status === 'Pending') {
+        void handleAction(activeIncident.id, 'REJECT');
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  const pendingCount = incidents.filter(i => i.status === 'Pending').length;
+  const approvedCount = incidents.filter(i => i.status === 'Verified').length;
+  const helmetCount = incidents.filter(i => i.type === 'Helmet Violations').length;
+  const potholeCount = incidents.filter(i => i.type === 'Potholes').length;
+  const modelWarnings = Array.isArray(report?.summary?.model_warnings)
+    ? (report?.summary?.model_warnings as string[])
+    : [];
+
+  const bbox = activeIncident?.boundingBoxNorm ?? null;
+
   return (
-    <div className="flex-1 flex flex-col h-screen overflow-hidden bg-slate-950">
-      {/* Toast Notification */}
+    <div className="flex-1 flex flex-col h-screen overflow-hidden bg-[#F0EEE9] text-[#0A0A0A]">
       {toastMessage && (
-        <div className="fixed top-24 right-6 z-50 bg-slate-900 border-2 border-blue-400/30 text-blue-300 py-3.5 px-6 rounded-2xl shadow-2xl backdrop-blur-xl flex items-center gap-3 animate-bounce">
-          <Sparkles className="text-blue-300 animate-pulse" size={18} />
-          <span className="text-sm font-semibold">{toastMessage}</span>
+        <div
+          role="status"
+          className="fixed bottom-6 right-6 z-50 border-2 border-[#0A0A0A] bg-[#0A0A0A] text-[#F0EEE9] px-5 py-3 font-mono text-xs uppercase tracking-wider brutal-card-shadow-signal"
+        >
+          ■ {toastMessage}
         </div>
       )}
 
-      {/* Top Header Row of workspace */}
-      <header className="h-20 shrink-0 border-b border-slate-900/50 flex justify-between items-center px-8 bg-slate-950/80 backdrop-blur-lg">
-        <div className="flex items-center gap-4">
-          <h1 className="font-display text-xl font-bold text-white tracking-tight">
-            PARA Verification Console
+      {/* Workspace top bar */}
+      <header className="shrink-0 min-h-16 px-4 md:px-6 py-2.5 border-b-2 border-[#0A0A0A] bg-[#FAF9F6] flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="font-display text-lg md:text-xl font-bold uppercase tracking-tight truncate">
+            Verification Console
           </h1>
-          <div className="h-4 w-px bg-slate-800"></div>
-          <p className="text-xs text-slate-400 font-medium font-sans">
-            Batch #892 (dashcam_0842.mp4)
+          <p className="font-mono text-[10px] text-[#52524E] uppercase tracking-wider truncate tnum">
+            {report ? `REPORT ${report.id.slice(0, 8).toUpperCase()} // ${report.filename}` : 'NO ACTIVE REPORT'}
           </p>
         </div>
-        <div className="flex items-center gap-3">
+
+        <div className="flex items-center gap-2.5">
           <button
-            onClick={() => void onSubmit().catch(error => showToast(error instanceof Error ? error.message : 'Submission failed.'))}
-            disabled={!canSubmit}
-            className={`text-xs px-4 py-2.5 rounded-lg transition-all font-medium ${canSubmit ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400 cursor-pointer' : 'bg-slate-900 text-slate-600 border border-slate-800 cursor-not-allowed'}`}
+            onClick={() => void handleSubmit()}
+            disabled={!canSubmit || submitting}
+            className={`px-4 py-2 border-2 border-[#0A0A0A] font-mono text-[11px] font-bold uppercase tracking-wider flex items-center gap-2 ${
+              canSubmit && !submitting
+                ? 'brutal-btn bg-[#0A7A3E] text-white cursor-pointer'
+                : 'bg-[#E2DFD8] text-[#7A7A75] cursor-not-allowed'
+            }`}
           >
-            Submit Verified Report
+            <Send size={13} strokeWidth={2.5} />
+            {submitting ? 'Sending...' : `Submit (${approvedCount})`}
           </button>
-          <button 
+          <button
             onClick={() => setView('UPLOAD')}
-            className="text-xs bg-slate-900 border border-slate-800 hover:border-slate-700 hover:bg-slate-800 px-4 py-2.5 rounded-lg text-slate-300 transition-all font-medium cursor-pointer"
+            className="px-3.5 py-2 border-2 border-[#0A0A0A] bg-[#FAF9F6] hover:bg-[#0A0A0A] hover:text-[#F0EEE9] font-mono text-[11px] font-bold uppercase tracking-wider flex items-center gap-1.5 cursor-pointer transition-colors"
           >
-            Upload New Video
+            <Upload size={13} strokeWidth={2.5} />
+            <span className="hidden sm:inline">New Video</span>
           </button>
         </div>
       </header>
 
-      {/* Workspace Area: 3 Columns */}
-      <div className="flex-1 flex overflow-hidden">
-        
-        {/* Left Column: Stats & Category List */}
-        <div className="w-80 border-r border-slate-900/50 flex flex-col justify-between shrink-0 p-6 bg-slate-950/40">
-          <div className="space-y-6">
-            <div>
-              <div className="inline-flex items-center gap-2 px-3 py-1 bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-[10px] font-bold rounded-full uppercase tracking-wider mb-3">
-                <Check size={10} /> Analyzed Successfully
+      {/* Main split */}
+      <div className="flex-1 flex flex-col lg:flex-row overflow-hidden">
+        {/* Left queue & filters */}
+        <section className="w-full lg:w-[360px] shrink-0 border-b-2 lg:border-b-0 lg:border-r-2 border-[#0A0A0A] flex flex-col overflow-hidden bg-[#F0EEE9] max-h-[42vh] lg:max-h-none">
+          {/* Summary counts */}
+          <div className="grid grid-cols-4 border-b-2 border-[#0A0A0A] bg-[#FAF9F6] font-mono tnum">
+            {[
+              { k: 'PEND', v: pendingCount },
+              { k: 'APPR', v: approvedCount },
+              { k: 'HELM', v: helmetCount },
+              { k: 'POTH', v: potholeCount },
+            ].map((s, idx) => (
+              <div key={s.k} className={`p-2.5 text-center ${idx < 3 ? 'border-r border-[#0A0A0A]' : ''}`}>
+                <div className="text-[9px] text-[#52524E] font-bold">{s.k}</div>
+                <div className="text-lg font-bold leading-tight">{s.v}</div>
               </div>
-              <h2 className="font-display text-2xl font-black text-slate-100 tracking-tight">
-                Batch Summary
-              </h2>
-            </div>
-
-            {/* Counters Grid */}
-            <div className="grid grid-cols-2 gap-4">
-              <div className="bg-slate-900/50 rounded-xl p-4 border border-slate-800/40 flex flex-col justify-between">
-                <span className="text-[10px] text-slate-500 uppercase tracking-widest font-semibold">
-                  Crossing
-                </span>
-                <div className="flex items-baseline gap-1 mt-2">
-                  <span className="text-2xl font-bold text-slate-200">
-                    {countPendingByType('Traffic Violations')}
-                  </span>
-                  <span className="text-xs text-slate-500">pending</span>
-                </div>
-              </div>
-
-              <div className="bg-slate-900/50 rounded-xl p-4 border border-slate-800/40 flex flex-col justify-between">
-                <span className="text-[10px] text-slate-500 uppercase tracking-widest font-semibold">
-                  Helmet
-                </span>
-                <div className="flex items-baseline gap-1 mt-2">
-                  <span className="text-2xl font-bold text-slate-200">
-                    {countPendingByType('Helmet Violations')}
-                  </span>
-                  <span className="text-xs text-slate-500">pending</span>
-                </div>
-              </div>
-
-              <div className="bg-slate-900/50 rounded-xl p-4 border border-slate-800/40 flex flex-col justify-between">
-                <span className="text-[10px] text-slate-500 uppercase tracking-widest font-semibold">
-                  Triple Riding
-                </span>
-                <div className="flex items-baseline gap-1 mt-2">
-                  <span className="text-2xl font-bold text-slate-200">
-                    {countPendingByType('Triple Riding')}
-                  </span>
-                  <span className="text-xs text-slate-500">pending</span>
-                </div>
-              </div>
-
-              <div className="bg-slate-900/50 rounded-xl p-4 border border-slate-800/40 flex flex-col justify-between">
-                <span className="text-[10px] text-slate-500 uppercase tracking-widest font-semibold">
-                  Potholes
-                </span>
-                <div className="flex items-baseline gap-1 mt-2">
-                  <span className="text-2xl font-bold text-slate-200">
-                    {countPendingByType('Potholes')}
-                  </span>
-                  <span className="text-xs text-slate-500">pending</span>
-                </div>
-              </div>
-            </div>
+            ))}
           </div>
 
-          <div className="bg-blue-500/5 rounded-xl p-4 border border-blue-500/10 space-y-3">
-            <div className="flex items-center gap-2 text-blue-300">
-              <Cpu size={16} className="animate-spin" style={{ animationDuration: '6s' }} />
-              <h4 className="font-display text-xs font-bold uppercase tracking-wider">
-                Copilot Suggestions
-              </h4>
-            </div>
-            <p className="text-slate-400 text-xs leading-relaxed">
-              Models have flagged high-confidence license readings. Review each timeline entry to confirm correct plate numbers.
-            </p>
-          </div>
-        </div>
-
-        {/* Center Column: Scrollable Incident Timeline */}
-        <div className="flex-1 flex flex-col overflow-hidden border-r border-slate-900/50 bg-slate-950/20">
-          {/* Timeline Filter Header */}
-          <div className="p-4 border-b border-slate-900/50 space-y-3 shrink-0">
-            {/* Search Input */}
+          {/* Search & filter */}
+          <div className="p-3 border-b-2 border-[#0A0A0A] space-y-2.5 bg-[#FAF9F6]">
             <div className="relative">
-              <Search className="absolute left-3.5 top-3 text-slate-500" size={16} />
-              <input 
-                type="text" 
-                placeholder="Search by license plate or type..." 
+              <Search size={14} className="absolute left-3 top-2.5 text-[#52524E]" />
+              <input
+                type="text"
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full bg-slate-900/80 text-xs border border-slate-800/80 pl-10 pr-4 py-3 rounded-xl focus:border-blue-400 focus:outline-none transition-colors placeholder-slate-500 font-medium"
+                onChange={e => setSearchQuery(e.target.value)}
+                placeholder="Search ID, title, or plate..."
+                className="w-full pl-9 pr-3 py-2 border-2 border-[#0A0A0A] bg-[#F0EEE9] font-mono text-xs focus:bg-white focus:outline-none"
               />
             </div>
-
-            {/* Filter Category Tabs */}
-            <div className="flex gap-2 overflow-x-auto scrollbar-hide">
-              {['All', 'Traffic Violations', 'Helmet Violations', 'Triple Riding', 'Potholes'].map((cat) => (
+            <div className="grid grid-cols-3 border-2 border-[#0A0A0A] font-mono text-[10px] font-bold uppercase">
+              {['All', 'Helmet Violations', 'Potholes'].map((cat, idx) => (
                 <button
                   key={cat}
                   onClick={() => setFilterType(cat)}
-                  className={`px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
-                    filterType === cat 
-                      ? 'bg-blue-500/15 text-blue-300 border border-blue-500/40' 
-                      : 'bg-slate-900/40 text-slate-500 border border-slate-850 hover:text-slate-300'
+                  className={`py-1.5 cursor-pointer transition-colors ${idx < 2 ? 'border-r border-[#0A0A0A]' : ''} ${
+                    filterType === cat ? 'bg-[#0A0A0A] text-[#F0EEE9]' : 'bg-[#FAF9F6] text-[#0A0A0A] hover:bg-[#E7E4DC]'
                   }`}
                 >
-                  {cat === 'Traffic Violations' ? 'Crossing Divider' : cat === 'Helmet Violations' ? 'Helmet' : cat}
+                  {cat === 'Helmet Violations' ? 'Helmet' : cat}
                 </button>
               ))}
             </div>
           </div>
 
-          {/* Timeline Feed list */}
-          <div className="flex-grow overflow-y-auto p-4 space-y-4">
+          {/* Incident rows */}
+          <div className="flex-1 overflow-y-auto divide-y divide-[#0A0A0A]">
             {filteredIncidents.length === 0 ? (
-              <div className="text-center py-24 text-slate-500">
-                <Filter size={32} className="mx-auto mb-3 opacity-30" />
-                <p className="text-xs">No incidents match current filters.</p>
+              <div className="p-8 text-center font-mono text-xs text-[#52524E] space-y-2">
+                <p className="font-bold uppercase text-[#0A0A0A]">No incidents in queue</p>
+                {modelWarnings.length > 0 ? (
+                  <p className="text-[11px] text-[#CC3100]">{modelWarnings[0]}</p>
+                ) : (
+                  <p className="text-[11px]">
+                    {incidents.length === 0
+                      ? 'Analysis returned zero detections matching active thresholds.'
+                      : 'Adjust search or category filter.'}
+                  </p>
+                )}
               </div>
             ) : (
-              filteredIncidents.map((inc) => (
-                <div
-                  key={inc.id}
-                  onClick={() => setSelectedId(inc.id)}
-                  className={`p-4 rounded-2xl border transition-all duration-300 cursor-pointer relative flex flex-col gap-3 group ${
-                    selectedId === inc.id
-                      ? 'bg-blue-500/5 border-blue-500/40 shadow-[0_0_20px_rgba(59,130,246,0.05)]'
-                      : 'bg-slate-900/40 border-slate-850 hover:bg-slate-900/80 hover:border-slate-800'
-                  }`}
-                >
-                  <div className="flex justify-between items-start gap-4">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className={`w-2 h-2 rounded-full ${
-                          inc.severity === 'High' ? 'bg-red-400' : inc.severity === 'Medium' ? 'bg-amber-400' : 'bg-blue-400'
-                        }`}></span>
-                        <h4 className="font-display font-bold text-sm text-slate-200 group-hover:text-blue-300 transition-colors">
+              filteredIncidents.map(inc => {
+                const selected = activeIncident?.id === inc.id;
+                return (
+                  <button
+                    key={inc.id}
+                    onClick={() => setSelectedId(inc.id)}
+                    className={`w-full text-left p-4 cursor-pointer transition-colors block ${
+                      selected ? 'bg-[#0A0A0A] text-[#F0EEE9]' : 'bg-[#F0EEE9] hover:bg-[#FAF9F6]'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-mono text-[10px] uppercase tracking-wider flex items-center gap-2">
+                          <span
+                            className={`w-2 h-2 inline-block ${
+                              inc.type === 'Potholes' ? 'bg-[#F59E0B]' : 'bg-[#FF3D00]'
+                            }`}
+                          />
+                          <span className={selected ? 'text-[#F0EEE9]/70' : 'text-[#52524E]'}>
+                            {inc.trackingId} // {inc.time}
+                          </span>
+                        </div>
+                        <div className="font-display font-bold text-sm uppercase mt-1 truncate">
                           {inc.title}
-                        </h4>
+                        </div>
                       </div>
-                      <div className="flex gap-2.5 items-center mt-1 text-[10px] text-slate-500 font-medium font-mono uppercase tracking-wide">
-                        <span>{inc.trackingId}</span>
-                        <span>•</span>
-                        <span>{inc.time}</span>
-                      </div>
+                      <span
+                        className={`px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase border shrink-0 ${
+                          inc.status === 'Verified'
+                            ? 'bg-[#0A7A3E] text-white border-[#0A7A3E]'
+                            : inc.status === 'Rejected'
+                            ? 'bg-[#52524E] text-white border-[#52524E]'
+                            : selected
+                            ? 'border-[#FF3D00] text-[#FF3D00]'
+                            : 'border-[#0A0A0A] text-[#0A0A0A]'
+                        }`}
+                      >
+                        {inc.status}
+                      </span>
                     </div>
-
-                    {/* Status Badge */}
-                    <div>
-                      {inc.status === 'Verified' ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[10px] font-bold">
-                          <CheckCircle2 size={12} /> Verified
-                        </span>
-                      ) : inc.status === 'Rejected' ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-red-500/10 border border-red-500/20 text-red-400 text-[10px] font-bold">
-                          <XCircle size={12} /> Rejected
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-blue-500/10 border border-blue-500/20 text-blue-400 text-[10px] font-bold">
-                          <Clock size={12} /> Pending
-                        </span>
-                      )}
+                    <div
+                      className={`mt-2 pt-2 border-t flex justify-between font-mono text-[10px] tnum ${
+                        selected ? 'border-[#F0EEE9]/20 text-[#F0EEE9]/80' : 'border-[#0A0A0A]/20 text-[#52524E]'
+                      }`}
+                    >
+                      <span>PLATE: {inc.licensePlate}</span>
+                      <span className={selected ? 'text-[#FF3D00] font-bold' : 'font-bold text-[#0A0A0A]'}>
+                        {inc.confidence.toFixed(1)}%
+                      </span>
                     </div>
-                  </div>
-
-                  <div className="flex justify-between items-center mt-1 border-t border-slate-850/50 pt-2 text-[11px] text-slate-400">
-                    <span className="font-sans font-medium">Plate: <span className="font-mono text-slate-200 font-semibold">{inc.licensePlate}</span></span>
-                    <span className="font-mono text-slate-500">Conf: <span className="text-blue-300 font-bold">{inc.confidence.toFixed(1)}%</span></span>
-                  </div>
-                </div>
-              ))
+                  </button>
+                );
+              })
             )}
           </div>
-        </div>
+        </section>
 
-        {/* Right Column: AI Evidence Detail Workbench */}
-        {activeIncident && (
-          <div className="w-1/2 shrink-0 flex flex-col overflow-y-auto p-6 bg-slate-950 space-y-6">
-            
-            {/* Camera View Player */}
-            <div className="space-y-3">
-              <div className="flex justify-between items-center">
-                <h3 className="font-display text-sm font-bold text-slate-300 flex items-center gap-2">
-                  <Eye size={16} /> Bounding Box Preview
-                </h3>
-                <span className="font-mono text-[10px] text-slate-500">Live Crop Coordinates</span>
-              </div>
-              
-              <div className="w-full aspect-video rounded-2xl bg-slate-900 border border-slate-800/60 relative overflow-hidden flex items-center justify-center">
-                <img 
-                  alt="Incident detection frame" 
-                  className="w-full h-full object-cover" 
-                  src={activeIncident.evidenceUrl} 
-                />
-                <div className="absolute inset-0 bg-slate-950/20 pointer-events-none"></div>
-
-                {/* Bounding Box Drawing */}
-                <div className="absolute border-2 border-red-500 bg-red-500/10 animate-pulse rounded-lg flex flex-col p-1 font-mono text-[9px] text-white font-bold"
-                  style={{
-                    top: '25%',
-                    left: '35%',
-                    width: '35%',
-                    height: '45%'
-                  }}
-                >
-                  <span className="bg-red-500 px-1 py-0.5 self-start rounded text-[8px] leading-none mb-1">
-                    {activeIncident.title.toUpperCase()}
-                  </span>
-                  <span>{activeIncident.confidence.toFixed(1)}% confidence</span>
-                  <span>Plate: {activeIncident.licensePlate}</span>
-                </div>
-              </div>
-              {activeIncident.videoUrl && (
-                <div className="flex items-center gap-3">
-                  <button
-                    onClick={() => { const player = videoRef.current; if (player) { player.currentTime = activeIncident.timestampSeconds || 0; void player.play(); } }}
-                    className="text-xs text-blue-300 border border-blue-500/30 hover:bg-blue-500/10 px-3 py-2 rounded-lg cursor-pointer"
-                  >
-                    Jump To Video • {activeIncident.time}
-                  </button>
-                  <video ref={videoRef} src={activeIncident.videoUrl} controls className="h-10 max-w-[60%] rounded border border-slate-800" />
-                </div>
-              )}
-            </div>
-
-            {/* Evidence details card */}
-            <div className="grid grid-cols-2 gap-4">
-              {/* Box 1: Bounding details */}
-              <div className="bg-slate-900/40 rounded-xl p-4 border border-slate-800/40 flex flex-col gap-1.5 justify-between">
-                <div>
-                  <span className="text-[10px] text-slate-500 uppercase tracking-wider font-semibold">
-                    Confidence Matrix
-                  </span>
-                  <div className="font-mono text-2xl font-bold text-blue-300 mt-1 glow-text">
-                    {activeIncident.confidence.toFixed(2)}%
-                  </div>
-                </div>
-                <div className="w-full bg-slate-950 rounded-full h-1 overflow-hidden border border-slate-800/20">
-                  <div className="bg-blue-400 h-full rounded-full" style={{ width: `${activeIncident.confidence}%` }}></div>
-                </div>
-              </div>
-
-              {/* Box 2: Evidence Zoom (Plate Detail) */}
-              <div className="bg-slate-900/40 rounded-xl p-4 border border-slate-800/40 flex flex-col gap-1.5 justify-between">
-                <div>
-                  <span className="text-[10px] text-slate-500 uppercase tracking-wider font-semibold text-left">
-                    License Plate Crop
-                  </span>
-                  <div className="font-mono text-2xl font-black tracking-widest text-slate-100 uppercase mt-1">
-                    {activeIncident.licensePlate}
-                  </div>
-                </div>
-                <div className="flex justify-between items-center border-t border-slate-800/40 pt-1.5 text-[10px] text-slate-500 font-mono">
-                  <span>Detected: OCR_v2</span>
-                  <span>CONF: High</span>
-                </div>
-              </div>
-            </div>
-
-            {/* Explanation / AI analysis block */}
-            <div className="glass-panel rounded-xl p-5 border border-slate-800/40 space-y-3">
-              <h4 className="font-display text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center gap-2">
-                <Cpu size={14} className="text-blue-300" /> Model Diagnostic Details
-              </h4>
-              <p className="font-sans text-slate-400 text-xs leading-relaxed">
-                {activeIncident.aiAnalysis}
+        {/* Right evidence inspection pane */}
+        <section className="flex-1 overflow-y-auto p-4 md:p-6 bg-[#FAF9F6] flex flex-col gap-5">
+          {!activeIncident ? (
+            <div className="flex-1 border-2 border-dashed border-[#0A0A0A] flex flex-col items-center justify-center p-10 text-center gap-4">
+              <p className="font-display text-2xl font-bold uppercase">Ready For Review</p>
+              <p className="font-mono text-xs text-[#52524E] max-w-md">
+                {modelWarnings.length > 0
+                  ? modelWarnings.join(' ')
+                  : 'No incidents were detected in this report. Upload footage with local YOLO weights configured to generate evidence items.'}
               </p>
-            </div>
-
-            {/* Final Action Row (Sticky at bottom) */}
-            <div className="flex gap-4 pt-4 border-t border-slate-900/50 mt-auto">
-              <button 
-                onClick={() => handleAction(activeIncident.id, 'REJECT')}
-                disabled={activeIncident.status !== 'Pending'}
-                className={`flex-1 py-3 px-5 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 border transition-all cursor-pointer ${
-                  activeIncident.status === 'Pending'
-                    ? 'bg-red-500/10 text-red-300 border-red-500/30 hover:bg-red-500/20'
-                    : 'bg-slate-900 text-slate-600 border-slate-850 cursor-not-allowed opacity-55'
-                }`}
+              <button
+                onClick={() => setView('UPLOAD')}
+                className="brutal-btn px-6 py-3 bg-[#FF3D00] text-white border-2 border-[#0A0A0A] font-mono text-xs font-bold uppercase tracking-widest cursor-pointer"
               >
-                <X size={14} />
-                Reject False Positive
-              </button>
-
-              <button 
-                onClick={() => handleAction(activeIncident.id, 'APPROVE')}
-                disabled={activeIncident.status !== 'Pending'}
-                className={`flex-1 py-3 px-5 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 border transition-all cursor-pointer ${
-                  activeIncident.status === 'Pending'
-                    ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/20 hover:shadow-[0_0_15px_rgba(16,185,129,0.1)]'
-                    : 'bg-slate-900 text-slate-600 border-slate-850 cursor-not-allowed opacity-55'
-                }`}
-              >
-                <Check size={14} />
-                Approve & Generate Citation
+                Upload Another Clip
               </button>
             </div>
+          ) : (
+            <>
+              {/* Media header toggle */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <span className="font-mono text-[10px] font-bold uppercase tracking-widest text-[#FF3D00]">
+                    {activeIncident.type} // FRAME {activeIncident.frameNumber ?? '--'}
+                  </span>
+                  <h2 className="font-display text-2xl font-bold uppercase tracking-tight">
+                    {activeIncident.title}
+                  </h2>
+                </div>
+                <div className="flex border-2 border-[#0A0A0A] font-mono text-[10px] font-bold uppercase">
+                  <button
+                    onClick={() => setMediaMode('evidence')}
+                    className={`px-3 py-1.5 cursor-pointer border-r border-[#0A0A0A] ${
+                      mediaMode === 'evidence' ? 'bg-[#0A0A0A] text-[#F0EEE9]' : 'bg-[#FAF9F6]'
+                    }`}
+                  >
+                    Evidence Frame
+                  </button>
+                  <button
+                    onClick={() => setMediaMode('video')}
+                    disabled={!activeIncident.videoUrl}
+                    className={`px-3 py-1.5 flex items-center gap-1 cursor-pointer disabled:opacity-40 ${
+                      mediaMode === 'video' ? 'bg-[#0A0A0A] text-[#F0EEE9]' : 'bg-[#FAF9F6]'
+                    }`}
+                  >
+                    <Film size={12} />
+                    Source Video
+                  </button>
+                </div>
+              </div>
 
-          </div>
-        )}
+              {/* Frame viewer with REAL bounding box overlay */}
+              <div className="w-full aspect-video border-2 border-[#0A0A0A] bg-[#0A0A0A] relative overflow-hidden">
+                {mediaMode === 'video' && activeIncident.videoUrl ? (
+                  <video
+                    ref={videoRef}
+                    src={activeIncident.videoUrl}
+                    controls
+                    className="w-full h-full object-contain"
+                  />
+                ) : activeIncident.evidenceUrl && !imgFailed ? (
+                  <>
+                    <img
+                      alt={`${activeIncident.title} evidence frame`}
+                      src={activeIncident.evidenceUrl}
+                      onError={() => setImgFailed(true)}
+                      className="w-full h-full object-contain"
+                    />
+                    {bbox && (
+                      <div
+                        className="absolute border-2 border-[#FF3D00] bg-[#FF3D00]/15 pointer-events-none"
+                        style={{
+                          left: `${bbox[0] * 100}%`,
+                          top: `${bbox[1] * 100}%`,
+                          width: `${Math.max(0.02, bbox[2] - bbox[0]) * 100}%`,
+                          height: `${Math.max(0.02, bbox[3] - bbox[1]) * 100}%`,
+                        }}
+                      >
+                        <span className="absolute -top-5 left-0 bg-[#FF3D00] text-white px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase whitespace-nowrap">
+                          {activeIncident.rawType} {activeIncident.confidence.toFixed(1)}%
+                        </span>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="w-full h-full flex flex-col items-center justify-center text-[#F0EEE9]/60 font-mono text-xs gap-2 p-6 text-center">
+                    <ImageOff size={28} />
+                    <span>Evidence image unavailable for this incident.</span>
+                    {activeIncident.videoUrl && (
+                      <button
+                        onClick={() => setMediaMode('video')}
+                        className="mt-2 px-3 py-1.5 border border-[#FF3D00] text-[#FF3D00] font-mono text-[10px] uppercase font-bold cursor-pointer flex items-center gap-1"
+                      >
+                        <Play size={11} /> Jump to Video @ {activeIncident.time}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
 
+              {/* Telemetry cards */}
+              <div className="grid grid-cols-2 md:grid-cols-4 border-2 border-[#0A0A0A] bg-[#F0EEE9] font-mono tnum">
+                <div className="p-3.5 border-b md:border-b-0 border-r border-[#0A0A0A]">
+                  <span className="block text-[9px] uppercase text-[#52524E]">Confidence</span>
+                  <span className="text-xl font-bold text-[#FF3D00]">
+                    {activeIncident.confidence.toFixed(1)}%
+                  </span>
+                </div>
+                <div className="p-3.5 border-b md:border-b-0 md:border-r border-[#0A0A0A]">
+                  <span className="block text-[9px] uppercase text-[#52524E]">License Plate</span>
+                  <span className="text-lg font-bold tracking-wider">{activeIncident.licensePlate}</span>
+                </div>
+                <div className="p-3.5 border-r border-[#0A0A0A]">
+                  <span className="block text-[9px] uppercase text-[#52524E]">OCR Conf</span>
+                  <span className="text-xl font-bold">
+                    {activeIncident.ocrConfidence ? `${(activeIncident.ocrConfidence * 100).toFixed(0)}%` : 'N/A'}
+                  </span>
+                </div>
+                <div className="p-3.5">
+                  <span className="block text-[9px] uppercase text-[#52524E]">Device / Time</span>
+                  <span className="text-sm font-bold block mt-1">
+                    {(activeIncident.device || 'cpu').toUpperCase()} @ {activeIncident.time}
+                  </span>
+                </div>
+              </div>
+
+              <div className="border-2 border-[#0A0A0A] p-4 bg-[#FAF9F6] font-mono text-xs space-y-1">
+                <div className="text-[10px] font-bold uppercase text-[#52524E]">
+                  Diagnostic Metadata // Keys: [A] Approve [R] Reject [J/K] Step
+                </div>
+                <p className="text-[#0A0A0A]">{activeIncident.aiAnalysis}</p>
+                <p className="text-[11px] text-[#52524E]">
+                  BBox: {bbox ? `[${bbox.map(n => n.toFixed(3)).join(', ')}]` : 'none recorded'} • Source:{' '}
+                  {activeIncident.source || 'approved_model'}
+                </p>
+              </div>
+
+              {/* Decision bar */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-auto pt-2">
+                <button
+                  onClick={() => void handleAction(activeIncident.id, 'REJECT')}
+                  disabled={activeIncident.status !== 'Pending' || reviewing}
+                  className={`py-3.5 px-5 border-2 border-[#0A0A0A] font-mono text-xs font-bold uppercase tracking-widest flex items-center justify-center gap-2 ${
+                    activeIncident.status === 'Pending' && !reviewing
+                      ? 'brutal-btn bg-[#FAF9F6] hover:bg-[#0A0A0A] hover:text-white cursor-pointer'
+                      : 'bg-[#E2DFD8] text-[#7A7A75] cursor-not-allowed'
+                  }`}
+                >
+                  <X size={15} strokeWidth={2.5} />
+                  Reject False Positive [R]
+                </button>
+                <button
+                  onClick={() => void handleAction(activeIncident.id, 'APPROVE')}
+                  disabled={activeIncident.status !== 'Pending' || reviewing}
+                  className={`py-3.5 px-5 border-2 border-[#0A0A0A] font-mono text-xs font-bold uppercase tracking-widest flex items-center justify-center gap-2 ${
+                    activeIncident.status === 'Pending' && !reviewing
+                      ? 'brutal-btn bg-[#FF3D00] text-white cursor-pointer'
+                      : 'bg-[#E2DFD8] text-[#7A7A75] cursor-not-allowed'
+                  }`}
+                >
+                  <Check size={15} strokeWidth={2.5} />
+                  Approve Citation [A]
+                </button>
+              </div>
+            </>
+          )}
+        </section>
       </div>
     </div>
   );

@@ -29,6 +29,7 @@ class PaddleOCRAdapter:
     def __init__(self, settings: Settings | None = None, engine: Any | None = None):
         self.settings = settings or get_settings()
         self._engine = engine
+        self._load_attempted = engine is not None
 
     def recognize(self, image: np.ndarray) -> OCRText | None:
         """Read a cropped plate, returning no result instead of raising."""
@@ -40,7 +41,14 @@ class PaddleOCRAdapter:
             if engine is None:
                 return None
             logger.info("OCR started")
-            raw_result = engine.ocr(image, cls=self.settings.ocr_use_angle_classification)
+            if hasattr(engine, "ocr"):
+                try:
+                    raw_result = engine.ocr(image, cls=self.settings.ocr_use_angle_classification)
+                except TypeError:
+                    # PaddleOCR 3.x removed the ``cls`` keyword argument.
+                    raw_result = engine.ocr(image)
+            else:
+                raw_result = engine.predict(image)
             readings = list(self._extract_readings(raw_result))
             if not readings:
                 logger.info("OCR completed with no text")
@@ -53,14 +61,27 @@ class PaddleOCRAdapter:
             return None
 
     def _load_engine(self) -> Any | None:
+        if self._load_attempted:
+            return None
+        self._load_attempted = True
         try:
             from paddleocr import PaddleOCR
 
-            self._engine = PaddleOCR(lang="en", use_angle_cls=self.settings.ocr_use_angle_classification)
+            try:
+                self._engine = PaddleOCR(
+                    lang="en",
+                    use_angle_cls=self.settings.ocr_use_angle_classification,
+                    show_log=False,
+                )
+            except TypeError:
+                self._engine = PaddleOCR(
+                    lang="en",
+                    use_textline_orientation=self.settings.ocr_use_angle_classification,
+                )
             logger.info("PaddleOCR loaded")
             return self._engine
         except Exception:
-            logger.exception("PaddleOCR could not be loaded")
+            logger.warning("PaddleOCR could not be loaded; plate text will default to UNKNOWN")
             return None
 
     @classmethod

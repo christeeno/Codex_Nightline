@@ -18,22 +18,26 @@ class Settings(BaseSettings):
     weights_folder: str = "weights"
     traffic_fps: int = 5
     road_fps: int = 2
-    traffic_confidence_threshold: float = 0.40
+    traffic_confidence_threshold: float = 0.35
     traffic_tracking_iou: float = 0.30
+    yolo_imgsz: int = 640
+    yolo_nms_iou: float = 0.45
+    yolo_half: bool = False
+    helmet_rider_min_overlap: float = 0.15
     bike_helmet_model_path: str = "vendor/Bike-Helmet-Detectionv2/weights/best.pt"
-    bike_helmet_device: str = "cpu"
+    bike_helmet_device: str = "auto"
     bike_helmet_tracker: str = "bytetrack.yaml"
-    bike_helmet_motorcycle_labels: str = "motorcycle,bike,motorbike"
-    bike_helmet_rider_labels: str = "rider,bike rider,motorcycle rider"
-    bike_helmet_no_helmet_labels: str = "no helmet,no_helmet,nohelmet,without helmet,without_helmet"
-    pothole_confidence: float = 0.55
+    bike_helmet_motorcycle_labels: str = "motorcycle,bike,motorbike,scooter"
+    bike_helmet_rider_labels: str = "rider,bike rider,motorcycle rider,biker"
+    bike_helmet_no_helmet_labels: str = "no helmet,no_helmet,no-helmet,nohelmet,without helmet,without_helmet,without-helmet"
+    pothole_confidence: float = 0.40
     min_consecutive_frames: int = 2
     pothole_event_iou: float = 0.15
     pothole_event_distance: float = 0.20
     vehicle_overlap_threshold: float = 0.40
     roi_enabled: bool = True
     road_roi_top_ratio: float = 0.35
-    device: str = "cpu"
+    device: str = "auto"
     model_path: str = (
         "https://huggingface.co/peterhdd/pothole-detection-yolov8/resolve/main/best.pt"
     )
@@ -105,7 +109,7 @@ class Settings(BaseSettings):
     def _label_set(value: str) -> frozenset[str]:
         """Normalize a comma-separated detector class allow-list."""
         return frozenset(
-            item.strip().lower().replace("_", " ")
+            " ".join(item.strip().lower().replace("_", " ").replace("-", " ").split())
             for item in value.split(",")
             if item.strip()
         )
