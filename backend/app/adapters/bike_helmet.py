@@ -242,7 +242,8 @@ def _tracking_id(value: Any) -> str | None:
 def _coordinates(value: Any) -> tuple[float, float, float, float] | None:
     if value is None:
         return None
-    values = np.asarray(value).reshape(-1).tolist()
+    arr = value.detach().cpu().numpy() if hasattr(value, "detach") else np.asarray(value)
+    values = arr.reshape(-1).tolist()
     if len(values) != 4:
         return None
     x1, y1, x2, y2 = (float(item) for item in values)

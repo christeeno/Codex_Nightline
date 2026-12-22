@@ -57,7 +57,11 @@ export default function ProcessingView({ setView, report, onCompleted }: Process
         if (data.status === 'READY_FOR_REVIEW' || data.status === 'completed') {
           setFailed(false);
           setErrorMessage(null);
-          await onCompleted();
+          try {
+            await onCompleted();
+          } catch (loadErr) {
+            setErrorMessage(loadErr instanceof Error ? loadErr.message : 'Unable to load incidents.');
+          }
           if (!cancelled) setView('CONSOLE');
           return;
         }
@@ -119,6 +123,16 @@ export default function ProcessingView({ setView, report, onCompleted }: Process
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {progress >= 100 && !failed && (
+            <button
+              onClick={() => {
+                void onCompleted().finally(() => setView('CONSOLE'));
+              }}
+              className="px-4 py-2 bg-[#0A7A3E] text-white border-2 border-[#F0EEE9] font-mono text-[11px] font-bold uppercase tracking-wider cursor-pointer"
+            >
+              Open Verification Console →
+            </button>
+          )}
           {failed && (
             <button
               onClick={() => void retryAnalysis()}

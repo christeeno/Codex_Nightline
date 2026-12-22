@@ -85,7 +85,8 @@ class PotholeDetectionAdapter:
                     raw_name = class_id
                 label = str(raw_name).strip().lower().replace("_", " ").replace("-", " ")
                 confidence = _scalar(box.conf)
-                coords = np.asarray(box.xyxy).reshape(-1).tolist()
+                xyxy = box.xyxy.detach().cpu().numpy() if hasattr(box.xyxy, "detach") else np.asarray(box.xyxy)
+                coords = xyxy.reshape(-1).tolist()
                 if label in {"pothole", "0"} and confidence >= self._settings.pothole_confidence and len(coords) == 4:
                     x1 = max(0.0, min(float(width), float(coords[0])))
                     y1 = max(0.0, min(float(height), float(coords[1])))

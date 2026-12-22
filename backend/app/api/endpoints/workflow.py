@@ -226,7 +226,7 @@ def _review_incident(report_id: str, incident_id: str, approved: bool, database:
     incident = database.get(Incident, incident_id)
     if incident is None or incident.report_id != report_id:
         raise _not_found("Incident")
-    if incident.status != "PENDING":
+    if (incident.status or "").upper() != "PENDING":
         raise HTTPException(status_code=409, detail="This incident has already been reviewed.")
     incident.status = "APPROVED" if approved else "REJECTED"
     incident.approved = approved

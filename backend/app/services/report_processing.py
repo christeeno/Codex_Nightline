@@ -167,7 +167,8 @@ def _boxes(
         try:
             class_id = int(float(box.cls.item()))
             score = float(box.conf.item())
-            raw_coords = np.asarray(box.xyxy).reshape(-1).tolist()
+            xyxy = box.xyxy.detach().cpu().numpy() if hasattr(box.xyxy, "detach") else np.asarray(box.xyxy)
+            raw_coords = xyxy.reshape(-1).tolist()
         except Exception:  # noqa: BLE001
             continue
         if len(raw_coords) != 4 or score < confidence:
@@ -216,6 +217,27 @@ def _best_overlap(
     return max(matches, key=lambda box: _overlap_ratio(target, box), default=None)
 
 
+_coco_rider_model: tuple[Any, str] | None = None
+
+
+def _get_coco_rider_model(device: str, current_settings: Settings) -> tuple[Any | None, str]:
+    """Load and cache lightweight COCO yolo11n.pt for person+motorcycle rider gating."""
+    global _coco_rider_model
+    if _coco_rider_model is not None:
+        return _coco_rider_model
+    try:
+        from ultralytics import YOLO
+
+        weight_path = Path(current_settings.weights_folder) / "yolo11n.pt"
+        model = YOLO(str(weight_path if weight_path.is_file() else "yolo11n.pt"))
+        active_device = move_model_safe(model, device)
+        _coco_rider_model = (model, active_device)
+        return _coco_rider_model
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("COCO rider-gating model unavailable (%s); using helmet box directly", exc)
+        return None, device
+
+
 def _traffic_candidates(
     model: Any,
     image: np.ndarray,
@@ -225,7 +247,7 @@ def _traffic_candidates(
     iou: float | None = None,
     device: str = "cpu",
 ) -> list[tuple[float, BoundingBox]]:
-    """Associate no-helmet detections with best-overlapping Bike-Helmet-Detectionv2 riders."""
+    """Associate no-helmet detections with Bike_Rider or COCO person+motorcycle riders."""
     detections = _boxes(
         model,
         image,
@@ -242,14 +264,39 @@ def _traffic_candidates(
         for label, score, box in detections
         if label in settings.no_helmet_labels
     ]
+    if not missing_helmets:
+        return []
+
+    # Models like nnsohamnn/helmet-detection-yolo11 output only With/Without Helmet.
+    # Gate them with COCO person + motorcycle overlap so pedestrians aren't flagged.
+    if not riders and not motorcycles:
+        coco_model, coco_device = _get_coco_rider_model(device, settings)
+        if coco_model is not None:
+            coco_boxes = _boxes(
+                coco_model,
+                image,
+                max(0.25, confidence),
+                iou=settings.yolo_nms_iou if iou is None else iou,
+                imgsz=settings.yolo_imgsz,
+                device=coco_device,
+                use_half=settings.yolo_half,
+            )
+            persons = [box for label, _, box in coco_boxes if label == "person"]
+            bikes = [box for label, _, box in coco_boxes if label in settings.motorcycle_labels]
+            riders = [p for p in persons if _best_overlap(p, bikes, min_overlap=0.05) is not None]
+            motorcycles = bikes
+
     min_overlap = float(getattr(settings, "helmet_rider_min_overlap", 0.15))
     candidates: list[tuple[float, BoundingBox]] = []
     for score, helmet in missing_helmets:
-        rider = _best_overlap(helmet, riders, min_overlap=min_overlap)
-        if rider is None:
-            continue
-        motorcycle = _best_overlap(rider, motorcycles, min_overlap=min_overlap) or rider
-        candidates.append((score, motorcycle))
+        if riders:
+            rider = _best_overlap(helmet, riders, min_overlap=min_overlap)
+            if rider is None:
+                continue
+            motorcycle = _best_overlap(rider, motorcycles, min_overlap=min_overlap) or rider
+            candidates.append((score, motorcycle))
+        else:
+            candidates.append((score, helmet))
     return candidates
 
 
